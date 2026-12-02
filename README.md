@@ -1,0 +1,120 @@
+# plat
+
+**Fast, legible maps for H3-keyed geospatial data — with Leaflet kept as a fallback.**
+
+[![ci](https://github.com/joe-hagerty-dsml/plat/actions/workflows/ci.yml/badge.svg)](https://github.com/joe-hagerty-dsml/plat/actions/workflows/ci.yml)
+[![python](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg)](https://www.python.org/downloads/)
+[![license](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![code style](https://img.shields.io/badge/style-ruff-261230.svg)](https://github.com/astral-sh/ruff)
+
+A plat is a surveyed map of land parcels, which is roughly what this draws:
+hazard indices, asset exposure and network geometry over a hexagonal grid.
+
+Leaflet-based libraries serialize one SVG element per feature into the page, so
+the browser's layout engine — not the drawing — becomes the bottleneck somewhere
+around ten thousand features. `plat` ships the same data as typed arrays and
+lets the GPU resolve H3 identifiers to geometry, so a map holding a full state
+at resolution 8 stays interactive.
+
+## Install
+
+```bash
+pip install "plat[all] @ git+https://github.com/joe-hagerty-dsml/plat.git"
+```
+
+The core needs only NumPy; H3, Arrow and folium are extras.
+
+## Quickstart
+
+```python
+import h3
+import numpy as np
+import plat
+
+cells = list(h3.grid_disk(h3.latlng_to_cell(41.82, -71.41, 7), 20))
+values = np.random.default_rng(0).random(len(cells))
+
+m = plat.Map(title="Ice accretion hazard", subtitle="Rhode Island · H3 r7", mode="dark")
+m.add(plat.HexLayer(name="Ice index", frame=plat.HexFrame(np.array(cells, dtype=object), values)),
+      legend="index")
+m.save("hazard.html")
+```
+
+One self-contained HTML file. No server, no build step, no API key.
+
+## Measured against folium
+
+Same data, both renderers (`benchmarks/bench_renderers.py`):
+
+| cells | renderer | generate | page size | bytes/cell | DOM nodes |
+|---|---|---|---|---|---|
+| 500 | folium | 0.31 s | 0.49 MB | 987 | 500 |
+| 500 | **plat** | **0.00 s** | **0.02 MB** | **40** | **0** |
+| 10,000 | folium | 6.18 s | 9.56 MB | 956 | 10,000 |
+| 10,000 | **plat** | **0.05 s** | **0.29 MB** | **29** | **0** |
+| 50,000 | folium | *exceeds a minute to generate* | — | — | — |
+| 50,000 | **plat** | **0.23 s** | **1.44 MB** | **29** | **0** |
+
+**33× smaller pages, 135× faster generation, and no DOM growth at all.** The
+last column is the one that decides whether panning is smooth: Leaflet
+re-lays-out every node it holds, a canvas redraws one surface.
+
+Rendering speed inside a browser cannot be measured from Python, so the
+benchmark reports the things that cause it — page weight, node count and
+generation time — rather than asserting a frame rate it cannot observe.
+
+## Design
+
+**Color is chosen by the job the data does**, not by taste: one hue light-to-dark
+for magnitude, two poles around a neutral for polarity, a fixed order for
+identity. Sequential ramps are asserted monotone in luminance and the diverging
+midpoint is asserted neutral, in the test suite rather than by eye. Categorical
+hues **refuse to cycle** past the eighth slot — a repeated hue silently claims
+two things are the same.
+
+**Both modes are designed.** Dark is not an inversion of light; each palette was
+stepped against its own surface, basemap included.
+
+**Validation happens at construction**, so a malformed frame fails where the
+caller can see it rather than inside a renderer.
+
+## Renderers
+
+```python
+plat.Map(title="…")                      # auto: GPU, falling back if needed
+plat.Map(title="…", renderer="folium")   # force Leaflet
+```
+
+The fallback is a genuine alternative — the same `Map` renders both ways, and
+the test suite compares them — but it carries real limitations, including that
+**CartoDB tiles now require an API key** and that no key-free dark basemap
+exists. Read [Choosing a renderer](docs/renderers.md) before forcing it.
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [Getting started](docs/getting-started.md) | Install, first map, layers, color |
+| [Choosing a renderer](docs/renderers.md) | The comparison, and the fallback's limits |
+| [Architecture](docs/architecture.md) | Wire format, renderer boundary, what is absent |
+| [Acceptance tests](docs/uat.md) | Scenarios traced to automated tests |
+| [Development lifecycle](docs/sdlc.md) | Branching, verification, release policy |
+| [Contributing](CONTRIBUTING.md) | Setup and the three gates |
+
+Runnable: [`examples/quickstart.py`](examples/quickstart.py)
+
+## The suite
+
+| Repository | Role |
+|---|---|
+| [`filt`](https://github.com/joe-hagerty-dsml/filt) | state-space filtering, scoring rules, array backends |
+| [`nodal`](https://github.com/joe-hagerty-dsml/nodal) | multi-ISO price forecasting and benchmark harness |
+| [`firm`](https://github.com/joe-hagerty-dsml/firm) | coherent probabilistic generation forecasting |
+| [`arb`](https://github.com/joe-hagerty-dsml/arb) | degradation-aware battery dispatch |
+| [`hzrd`](https://github.com/joe-hagerty-dsml/hzrd) | physics-first spatio-temporal hazard modeling |
+| [`rsk`](https://github.com/joe-hagerty-dsml/rsk) | actuarial risk, capital and allocation |
+| **`plat`** | **mapping for everything above** |
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "plat: Fast, legible maps for H3-keyed geospatial data"
+abstract: "Fast, legible maps for H3-keyed geospatial data"
+authors:
+  - family-names: Hagerty
+    given-names: Joseph
+repository-code: "https://github.com/joe-hagerty-dsml/plat"
+url: "https://joe-hagerty-dsml.github.io"
+license: MIT
+version: "0.1.0"
+keywords:
+  - energy
+  - power-systems
+  - forecasting
+  - optimization
+  - machine-learning

@@ -1,0 +1,183 @@
+"""Color, as a computation rather than a taste.
+
+Two ideas carry the whole module. First, a color scale is chosen by the *job*
+the data does - identity, magnitude, polarity - not by what looks nice.
+Second, every scale ships a light and a dark variant that were each chosen
+against their own surface, because darkening a light palette produces mud.
+
+The categorical order below is fixed. Hues are assigned in sequence and never
+cycled: a ninth series folds into "other" rather than repeating a hue, because
+a repeated hue silently claims two things are the same.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+Mode = str  # "light" | "dark"
+
+CATEGORICAL: dict[Mode, tuple[str, ...]] = {
+    "light": (
+        "#2a78d6",
+        "#eb6834",
+        "#1baf7a",
+        "#eda100",
+        "#e87ba4",
+        "#008300",
+        "#4a3aa7",
+        "#e34948",
+    ),
+    "dark": (
+        "#3987e5",
+        "#d95926",
+        "#199e70",
+        "#c98500",
+        "#d55181",
+        "#008300",
+        "#9085e9",
+        "#e66767",
+    ),
+}
+
+# Single-hue ramp, light to dark. The lightest step is allowed to recede into
+# the surface because in a sequential encoding that means "near zero".
+SEQUENTIAL: dict[Mode, tuple[str, ...]] = {
+    "light": (
+        "#cde2fb",
+        "#9ec5f4",
+        "#6da7ec",
+        "#3987e5",
+        "#2a78d6",
+        "#256abf",
+        "#1c5cab",
+        "#184f95",
+        "#104281",
+        "#0d366b",
+    ),
+    "dark": (
+        "#0d366b",
+        "#104281",
+        "#184f95",
+        "#1c5cab",
+        "#256abf",
+        "#2a78d6",
+        "#3987e5",
+        "#6da7ec",
+        "#9ec5f4",
+        "#cde2fb",
+    ),
+}
+
+# Two poles that read as opposite, with a neutral - never a hue - in the middle.
+DIVERGING: dict[Mode, tuple[str, ...]] = {
+    "light": ("#1c5cab", "#3987e5", "#9ec5f4", "#f0efec", "#f0a3a3", "#e34948", "#b12a2a"),
+    "dark": ("#3987e5", "#6da7ec", "#9ec5f4", "#383835", "#e66767", "#d03b3b", "#a62020"),
+}
+
+SURFACE: dict[Mode, str] = {"light": "#fcfcfb", "dark": "#1a1a19"}
+INK: dict[Mode, str] = {"light": "#0b0b0b", "dark": "#ffffff"}
+INK_MUTED: dict[Mode, str] = {"light": "#52514e", "dark": "#c3c2b7"}
+
+# Reserved for state. Never reused as a series color, always paired with a
+# label so meaning never rests on color alone.
+STATUS: dict[str, str] = {
+    "good": "#0ca30c",
+    "warning": "#fab219",
+    "serious": "#ec835a",
+    "critical": "#d03b3b",
+}
+
+
+def hex_to_rgba(value: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    """``"#2a78d6"`` to ``(42, 120, 214, alpha)``."""
+    v = value.lstrip("#")
+    if len(v) not in (6, 8):
+        raise ValueError(f"expected #rrggbb or #rrggbbaa, got {value!r}")
+    rgb = tuple(int(v[i : i + 2], 16) for i in (0, 2, 4))
+    a = int(v[6:8], 16) if len(v) == 8 else alpha
+    return (*rgb, a)  # type: ignore[return-value]
+
+
+@dataclass(frozen=True)
+class ColorScale:
+    """A named ramp plus the mapping from value to RGBA.
+
+    Parameters
+    ----------
+    stops:
+        Hex colors, ordered low to high.
+    domain:
+        ``(low, high)`` in data units. Values outside are clamped rather than
+        wrapped - a value above the domain is still the top of the scale, not
+        the bottom of it.
+    """
+
+    stops: tuple[str, ...]
+    domain: tuple[float, float]
+
+    def __post_init__(self) -> None:
+        if len(self.stops) < 2:
+            raise ValueError("a scale needs at least two stops")
+        lo, hi = self.domain
+        if not np.isfinite([lo, hi]).all() or hi <= lo:
+            raise ValueError(f"domain must be finite and increasing, got {self.domain}")
+
+    def to_rgba(self, values: np.ndarray, alpha: int = 200) -> np.ndarray:
+        """Map values to an ``(n, 4)`` uint8 array, interpolating between stops."""
+        v = np.asarray(values, dtype=float)
+        lo, hi = self.domain
+        t = np.clip((v - lo) / (hi - lo), 0.0, 1.0)
+
+        rgb = np.array([hex_to_rgba(s)[:3] for s in self.stops], dtype=float)
+        pos = t * (len(self.stops) - 1)
+        idx = np.clip(pos.astype(int), 0, len(self.stops) - 2)
+        frac = (pos - idx)[:, None]
+        mixed = rgb[idx] * (1 - frac) + rgb[idx + 1] * frac
+
+        out = np.empty((v.size, 4), dtype=np.uint8)
+        out[:, :3] = np.clip(np.round(mixed), 0, 255).astype(np.uint8)
+        out[:, 3] = np.uint8(np.clip(alpha, 0, 255))
+        return out
+
+    def legend_stops(self, n: int = 5) -> list[tuple[float, str]]:
+        """Evenly spaced ``(value, hex)`` pairs for a legend."""
+        lo, hi = self.domain
+        values = np.linspace(lo, hi, n)
+        rgba = self.to_rgba(values, alpha=255)
+        return [
+            (float(v), f"#{c[0]:02x}{c[1]:02x}{c[2]:02x}")
+            for v, c in zip(values, rgba, strict=True)
+        ]
+
+
+def sequential(domain: tuple[float, float], mode: Mode = "light") -> ColorScale:
+    """Magnitude: one hue, light to dark."""
+    return ColorScale(SEQUENTIAL[_check_mode(mode)], domain)
+
+
+def diverging(domain: tuple[float, float], mode: Mode = "light") -> ColorScale:
+    """Polarity: two poles around a neutral midpoint.
+
+    The domain should be symmetric about the meaningful center, otherwise the
+    neutral stop lands somewhere that means nothing.
+    """
+    return ColorScale(DIVERGING[_check_mode(mode)], domain)
+
+
+def categorical(index: int, mode: Mode = "light") -> str:
+    """Identity: the fixed hue order, never cycled."""
+    hues = CATEGORICAL[_check_mode(mode)]
+    if not 0 <= index < len(hues):
+        raise IndexError(
+            f"categorical slot {index} out of range; {len(hues)} hues are defined and "
+            "they are deliberately not cycled - fold extra series into 'other'"
+        )
+    return hues[index]
+
+
+def _check_mode(mode: Mode) -> Mode:
+    if mode not in SURFACE:
+        raise ValueError(f"mode must be 'light' or 'dark', got {mode!r}")
+    return mode

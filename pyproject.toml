@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "plat"
+version = "0.1.0"
+description = "Fast, legible maps for H3-keyed geospatial data, with a Leaflet fallback"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Joseph Hagerty", email = "joe.hagerty.dsml@gmail.com" }]
+dependencies = [
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+# H3 geometry. Required for hex layers; point and path layers work without it.
+hex = ["h3>=4.0"]
+# Arrow ingest, for reading gold-layer tables straight into a frame.
+arrow = ["pyarrow>=14.0"]
+# The Leaflet fallback renderer.
+folium = ["folium>=0.15", "h3>=4.0"]
+# Everything, which is what a typical analysis environment wants.
+all = ["h3>=4.0", "pyarrow>=14.0", "folium>=0.15"]
+dev = ["pytest>=8", "ruff>=0.6", "h3>=4.0", "pyarrow>=14.0", "folium>=0.15", "matplotlib>=3.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plat"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["plat"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
