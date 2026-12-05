@@ -117,12 +117,19 @@ function buildLayer(spec) {
   if (spec.kind === 'point') {
     const pos = unpack(spec.positions);
     const radii = unpack(spec.radii);
+    const pointColors = spec.colors ? unpack(spec.colors) : null;
     return new ScatterplotLayer({
       id: spec.id,
       data: {length: radii.length},
       getPosition: (_, {index}) => [pos[index * 2], pos[index * 2 + 1]],
       getRadius: (_, {index}) => radii[index],
-      getFillColor: spec.color,
+      getFillColor: pointColors
+        ? (_, {index}) => [
+            pointColors[index * 4], pointColors[index * 4 + 1],
+            pointColors[index * 4 + 2], pointColors[index * 4 + 3],
+          ]
+        : spec.color,
+      updateTriggers: {getFillColor: spec.id},
       radiusMinPixels: 2,
       radiusMaxPixels: 60,
       stroked: true,
@@ -209,6 +216,8 @@ def _layer_spec(layer: Layer) -> dict[str, Any]:
     if isinstance(layer, PointLayer):
         from plat.data import encode
 
+        point_colors = layer.colors()
+
         return {
             **base,
             "kind": "point",
@@ -218,6 +227,7 @@ def _layer_spec(layer: Layer) -> dict[str, Any]:
             if layer.frame.values is not None
             else None,
             "color": list(hex_to_rgba(layer.color, int(layer.opacity * 255))),
+            "colors": encode(point_colors, "uint8") if point_colors is not None else None,
         }
     if isinstance(layer, PathLayer):
         return {

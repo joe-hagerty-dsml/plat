@@ -4,7 +4,30 @@ All notable changes to `plat` are recorded here, following
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.1]
+
+### Added
+- Generated documentation figures (`docs/figures/make_figures.py`): renderer
+  scaling in page weight and DOM nodes, generation time, the four palettes as
+  rendered, and the categorical hues under simulated color vision deficiency.
+- CI gate proving the committed figures match the script, with the timing
+  figure excluded because wall-clock measurements legitimately differ between
+  machines.
+- `docs` extra for the figure dependencies.
+
+### Fixed
+- `PointLayer.scale` was accepted and then ignored: both renderers drew every
+  point in the layer's flat `color` regardless of the scale and the frame's
+  values. Both now build per-point RGBA buffers, and the Leaflet path shades
+  each marker individually.
+
+### Known limitations
+- Eight categorical hues cannot be made safely distinguishable under every
+  color vision deficiency, and this palette is not an exception. Measured
+  separations are published in
+  [docs/getting-started.md](docs/getting-started.md#how-the-categorical-hues-hold-up-under-color-vision-deficiency);
+  the dark palette separates worse than the light one. Below about five series
+  the separation is comfortable in every simulation.
 
 ## [0.1.0]
 

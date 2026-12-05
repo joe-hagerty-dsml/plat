@@ -144,3 +144,33 @@ def test_summary_reports_what_was_drawn():
 def test_save_writes_a_file(tmp_path):
     out = plat.Map(title="T").add(hex_layer(1)).save(tmp_path / "sub" / "m.html")
     assert out.exists() and out.read_text().startswith("<!doctype html>")
+
+
+def test_point_layer_scale_actually_colors_the_points():
+    """A scale on a PointLayer must reach the renderer, not be silently dropped."""
+    frame = plat.PointFrame(
+        lon=[-71.4, -71.5, -71.6], lat=[41.8, 41.9, 42.0], values=[0.0, 5.0, 10.0]
+    )
+    layer = plat.PointLayer(name="Risk", frame=frame, scale=plat.sequential((0.0, 10.0)))
+    colors = layer.colors()
+    assert colors is not None and colors.shape == (3, 4)
+    assert not np.array_equal(colors[0], colors[-1]), "low and high must differ"
+
+    spec = spec_from(plat.Map(title="T").add(layer).to_html())["layers"][0]
+    assert spec["colors"] is not None
+    assert decode(spec["colors"]).size == 12
+
+
+def test_point_layer_without_a_scale_sends_one_flat_color():
+    frame = plat.PointFrame(lon=[-71.4], lat=[41.8])
+    layer = plat.PointLayer(name="Assets", frame=frame)
+    assert layer.colors() is None
+    spec = spec_from(plat.Map(title="T").add(layer).to_html())["layers"][0]
+    assert spec["colors"] is None and len(spec["color"]) == 4
+
+
+def test_scale_without_values_is_an_error_not_a_silent_flat_map():
+    frame = plat.PointFrame(lon=[-71.4], lat=[41.8])
+    layer = plat.PointLayer(name="Risk", frame=frame, scale=plat.sequential((0.0, 1.0)))
+    with pytest.raises(ValueError, match="needs values"):
+        layer.colors()

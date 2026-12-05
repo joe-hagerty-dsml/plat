@@ -111,14 +111,19 @@ def _draw(layer: Layer, group) -> None:
     elif isinstance(layer, PointLayer):
         radii = layer.radii()
         values = layer.frame.values
+        shades = layer.colors()
         for i in range(len(layer.frame)):
+            if shades is None:
+                shade = layer.color
+            else:
+                shade = f"#{shades[i][0]:02x}{shades[i][1]:02x}{shades[i][2]:02x}"
             folium.Circle(
                 location=(float(layer.frame.lat[i]), float(layer.frame.lon[i])),
                 radius=float(radii[i]),
-                color=layer.color,
+                color=shade,
                 weight=1,
                 fill=True,
-                fill_color=layer.color,
+                fill_color=shade,
                 fill_opacity=layer.opacity,
                 tooltip=(f"{layer.name}: {values[i]:,.3f}" if values is not None else layer.name),
             ).add_to(group)

@@ -42,6 +42,37 @@ Panning a Leaflet map makes the browser re-lay-out every node it holds; panning
 a canvas redraws one surface. That difference does not appear in page-weight
 numbers and is the reason the ceiling is where it is.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/renderer-scaling-dark.svg">
+  <img alt="Two log-log panels. Left: page size against hexagon count, with the Leaflet line about thirty times above the WebGL line at every size. Right: vector elements the browser must lay out, rising linearly for Leaflet and pinned at zero for the canvas renderer." src="figures/renderer-scaling-light.svg">
+</picture>
+
+Both panels are measured by `docs/figures/make_figures.py` over eight sizes
+from 250 to 50,000 cells, with the Leaflet series stopping at 10,000 — past
+that the *generator* becomes the bottleneck and the measurement stops being
+about rendering.
+
+Page weight per cell is roughly constant for each renderer — 956 bytes against
+29 — so the ratio does not improve with scale. What does change with scale is
+the absolute number: at 500 cells half a megabyte is merely wasteful, and at
+10,000 cells 9.6 MB is a page that will not load on a phone.
+
+### Generation time
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/renderer-timing-dark.svg">
+  <img alt="Log-log plot of page generation time against hexagon count. Both renderers scale linearly, with the Leaflet line roughly two orders of magnitude above the WebGL line." src="figures/renderer-timing-light.svg">
+</picture>
+
+Almost all of the Leaflet path's time is spent computing hexagon boundary
+rings in Python — about seven coordinate pairs per cell — which the GPU path
+skips entirely by shipping the H3 identifiers and resolving them on the card.
+
+This figure is **not** byte-reproducible and is excluded from the repository's
+figure-diff gate: it measures wall-clock time, which differs between machines
+and between runs on one machine. Treat the ratio as the claim and the absolute
+numbers as indicative of a 2024 laptop.
+
 ---
 
 ## Known limitations of the Leaflet fallback

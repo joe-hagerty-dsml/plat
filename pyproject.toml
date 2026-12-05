@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "plat"
-version = "0.1.0"
+version = "0.1.1"
 description = "Fast, legible maps for H3-keyed geospatial data, with a Leaflet fallback"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,8 @@ arrow = ["pyarrow>=14.0"]
 folium = ["folium>=0.15", "h3>=4.0"]
 # Everything, which is what a typical analysis environment wants.
 all = ["h3>=4.0", "pyarrow>=14.0", "folium>=0.15"]
+# Documentation figures.
+docs = ["matplotlib>=3.8", "h3>=4.0", "folium>=0.15"]
 dev = ["pytest>=8", "ruff>=0.6", "h3>=4.0", "pyarrow>=14.0", "folium>=0.15", "matplotlib>=3.8"]
 
 [tool.hatch.build.targets.wheel]

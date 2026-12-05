@@ -30,3 +30,14 @@ jobs:
       # suite needs no browser. This step proves the example still runs.
       - name: Example
         run: python examples/quickstart.py
+      # Regenerating proves the figure script still runs against the current
+      # API; the diff check proves the committed SVGs match it. Element ids
+      # are deterministic via a fixed hash salt. The timing figure is
+      # excluded because it measures wall-clock generation time, which
+      # legitimately differs between machines and between runs.
+      - name: Figures are reproducible
+        run: |
+          pip install matplotlib
+          python docs/figures/make_figures.py
+          git diff --exit-code --stat -- docs/figures ':!docs/figures/renderer-timing-*.svg' \
+            || (echo "::error::committed figures are stale - rerun docs/figures/make_figures.py"; exit 1)

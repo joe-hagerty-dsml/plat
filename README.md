@@ -55,9 +55,33 @@ Same data, both renderers (`benchmarks/bench_renderers.py`):
 | 50,000 | folium | *exceeds a minute to generate* | — | — | — |
 | 50,000 | **plat** | **0.23 s** | **1.44 MB** | **29** | **0** |
 
-**33× smaller pages, 135× faster generation, and no DOM growth at all.** The
-last column is the one that decides whether panning is smooth: Leaflet
-re-lays-out every node it holds, a canvas redraws one surface.
+**33× smaller pages, two orders of magnitude faster generation, and no DOM
+growth at all.** The last column is the one that decides whether panning is
+smooth: Leaflet re-lays-out every node it holds, a canvas redraws one surface.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/renderer-scaling-dark.svg">
+  <img alt="Two log-log panels. Left: page size against hexagon count, with the Leaflet line about thirty times above the WebGL line at every size. Right: vector elements the browser must lay out, rising linearly for Leaflet and pinned at zero for the canvas renderer." src="docs/figures/renderer-scaling-light.svg">
+</picture>
+
+Both axes are log scaled, and both lines are straight: page weight is linear
+in features for each renderer, and the gap is a constant factor rather than
+something that closes with scale. The right panel is the one with no
+equivalent in a page-size comparison — a canvas emits no vector elements at
+all, so the cost of *using* the map does not grow with the data.
+
+## Color is a computation, not a taste
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/palette-dark.svg">
+  <img alt="Four palette rows on a light surface: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral centre, and four reserved status colors." src="docs/figures/palette-light.svg">
+</picture>
+
+A scale is chosen by the job the data does — identity, magnitude, polarity —
+and each mode's palette is designed against its own surface rather than
+derived from the other, because darkening a light palette produces mud.
+`categorical` refuses to cycle past its eighth hue rather than silently
+claiming two series are the same.
 
 Rendering speed inside a browser cannot be measured from Python, so the
 benchmark reports the things that cause it — page weight, node count and

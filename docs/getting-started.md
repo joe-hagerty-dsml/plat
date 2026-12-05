@@ -101,6 +101,46 @@ Two guard rails worth knowing: values outside the domain **clamp** rather than
 wrap, and `categorical` **refuses** to cycle past its eighth hue rather than
 silently reusing one.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/palette-dark.svg">
+  <img alt="Four palette rows: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral centre, and four reserved status colors." src="figures/palette-light.svg">
+</picture>
+
+Each mode's palette is designed against its own surface rather than derived
+from the other. Darkening a light palette produces mud: the hues drift toward
+each other and the lightest steps stop separating from the background.
+
+The status colors are reserved for state and never reused as a series hue, and
+they are always paired with a label — meaning should never rest on color
+alone.
+
+### How the categorical hues hold up under color vision deficiency
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/palette-cvd-dark.svg">
+  <img alt="The eight categorical hues shown four times: as seen normally, and simulated under deuteranopia, protanopia and tritanopia. Each row is annotated with its closest-separated pair and the separation value." src="figures/palette-cvd-light.svg">
+</picture>
+
+Simulated with the Viénot, Brettel & Mollon (1999) linear approximation and
+scored by the smallest luminance-weighted separation between any two hues.
+The honest summary, measured rather than asserted:
+
+| | normal | deuteranopia | protanopia | tritanopia |
+|---|---|---|---|---|
+| light surface | 0.098 | 0.065 | 0.069 | 0.079 |
+| dark surface | 0.083 | 0.042 | 0.034 | 0.022 |
+
+Eight hues cannot be made safely distinguishable under every deficiency, and
+this palette is not an exception. On the light surface the closest pair under
+deuteranopia is the orange and the red — series 2 and 8 — which both converge
+toward olive. **The dark palette separates worse than the light one**, with
+its closest pair under tritanopia at 0.022.
+
+So: at eight series, do not let color carry meaning on its own. Direct labels,
+distinct markers, or small multiples should do the work, with color as
+reinforcement. Below about five series the separation is comfortable in every
+simulation, which is the practical recommendation.
+
 ## Dark mode
 
 ```python

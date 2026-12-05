@@ -97,6 +97,22 @@ class PointLayer(Layer):
         if self.radius_by_value and self.frame.values is None:
             raise ValueError("radius_by_value needs values on the frame")
 
+    def colors(self) -> np.ndarray | None:
+        """Per-point RGBA when a scale is given, else ``None`` for a flat color.
+
+        Returning ``None`` rather than an array of one repeated color keeps the
+        payload small in the common case and lets the renderer pick the cheaper
+        path.
+        """
+        if self.scale is None:
+            return None
+        if self.frame.values is None:
+            raise ValueError(
+                "a color scale needs values on the frame; pass values= to PointFrame "
+                "or drop the scale"
+            )
+        return self.scale.to_rgba(self.frame.values, alpha=int(self.opacity * 255))
+
     def radii(self) -> np.ndarray:
         if not self.radius_by_value:
             return np.full(len(self.frame), self.radius_m, dtype=np.float32)
