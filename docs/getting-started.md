@@ -103,7 +103,7 @@ silently reusing one.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="figures/palette-dark.svg">
-  <img alt="Four palette rows: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral centre, and four reserved status colors." src="figures/palette-light.svg">
+  <img alt="Four palette rows: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral center, and four reserved status colors." src="figures/palette-light.svg">
 </picture>
 
 Each mode's palette is designed against its own surface rather than derived

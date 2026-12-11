@@ -74,7 +74,7 @@ all, so the cost of *using* the map does not grow with the data.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/palette-dark.svg">
-  <img alt="Four palette rows on a light surface: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral centre, and four reserved status colors." src="docs/figures/palette-light.svg">
+  <img alt="Four palette rows on a light surface: eight categorical hues, a ten-step sequential blue ramp, a seven-step diverging blue-to-red ramp with a neutral center, and four reserved status colors." src="docs/figures/palette-light.svg">
 </picture>
 
 A scale is chosen by the job the data does — identity, magnitude, polarity —

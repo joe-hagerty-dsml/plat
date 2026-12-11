@@ -19,7 +19,7 @@ behind them come from `benchmarks/bench_renderers.py`.
   the library takes a position — the order GeoJSON and deck.gl use, and the
   reverse of how a latitude is usually spoken. `PointFrame` raises if the
   values look transposed.
-- **Distances are metres**, times are UTC, and H3 cells are string
+- **Distances are meters**, times are UTC, and H3 cells are string
   identifiers rather than integers.
 - **Every number in the documentation is reproducible** by a script in the
   repository — `docs/figures/make_figures.py` or `benchmarks/`. None are
