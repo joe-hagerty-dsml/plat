@@ -115,6 +115,16 @@ _TEMPLATE = """<!doctype html>
   .transport .step { flex: 1; font-variant-numeric: tabular-nums; color: __MUTED__;
                      font-size: 12px; text-align: right; }
   #controls .hint { margin: 5px 0 0; font-size: 11px; color: __MUTED__; line-height: 1.35; }
+  #controls .what { margin: 4px 0 0; font-size: 11.5px; color: __INK__; line-height: 1.4;
+                    opacity: .78; }
+  /* Which steps are worth looking at, before looking at any of them. */
+  #timeline { position: relative; height: 26px; margin: 2px 0 1px;
+              border-bottom: 1px solid __GRID__; cursor: pointer; }
+  #timeline .bar { position: absolute; bottom: 0; background: __ACCENT__;
+                   border-radius: 1px 1px 0 0; transform: scaleX(.72);
+                   transform-origin: center bottom; }
+  #timeline .bar.now { background: __INK__; transform: scaleX(1); }
+  #timeline .bar:hover { transform: scaleX(1); }
 
   #readout { width: 272px; display: none; flex: 0 1 auto; overflow-y: auto; }
   #readout.on { display: block; }
@@ -124,6 +134,27 @@ _TEMPLATE = """<!doctype html>
   #readout .stats { font-size: 11px; color: __MUTED__; font-variant-numeric: tabular-nums;
                     margin: 0 0 7px; }
   #readout svg { display: block; width: 100%; height: 56px; }
+  #readout .axis { display: flex; justify-content: space-between; margin: 2px 0 0;
+                   font-size: 10px; color: __MUTED__; font-variant-numeric: tabular-nums; }
+  #readout h3 { margin: 11px 0 5px; font-size: 10.5px; letter-spacing: .05em;
+                text-transform: uppercase; color: __MUTED__; font-weight: 600; }
+  #readout .cmp { display: flex; align-items: center; gap: 7px; margin: 3px 0;
+                  font-size: 11.5px; }
+  #readout .cmp .k { flex: 1 1 auto; color: __MUTED__; white-space: nowrap;
+                     overflow: hidden; text-overflow: ellipsis; }
+  #readout .cmp .v { font-variant-numeric: tabular-nums; min-width: 44px;
+                     text-align: right; }
+  #readout .cmp .track { flex: 0 0 46px; height: 4px; border-radius: 2px;
+                         background: __GRID__; overflow: hidden; }
+  #readout .cmp .track i { display: block; height: 100%; background: __ACCENT__; }
+  #readout .cmp .delta { font-variant-numeric: tabular-nums; font-size: 10.5px;
+                         min-width: 46px; text-align: right; }
+  #readout .cmp .delta.over { color: #d03b3b; }
+  #readout .cmp .delta.under { color: #0ca30c; }
+  #readout .cmp .delta.same { color: __MUTED__; }
+  #readout .muted a { color: __ACCENT__; }
+  #readout .muted { margin: 4px 0 0; font-size: 10.5px; color: __MUTED__;
+                    line-height: 1.35; }
   #readout .close { position: absolute; top: 8px; right: 10px; cursor: pointer;
                     background: none; border: 0; color: __MUTED__; font-size: 15px;
                     line-height: 1; padding: 2px 4px; }
@@ -233,6 +264,10 @@ function fmt(v, domain) {
   if (a > 0 && a < Math.pow(10, -d)) return v.toExponential(1);
   return v.toFixed(d);
 }
+
+// Set by wire(); the readout needs to switch geometry when it jumps to a
+// feature that is not currently on screen.
+let setGeometryExternal = () => {};
 
 // ---------------------------------------------------------------- state
 const CUBES = SPEC.layers.filter(s => s.kind === 'cube');
@@ -635,6 +670,152 @@ function seriesFor(kind, el) {
   return out;
 }
 
+// ------------------------------------------------- what is where, and when
+// Counts per step, cached per (model, level, floor). The transport strip
+// draws from this, and it is the cheapest useful thing a cube can tell you:
+// which steps are worth looking at, before you look at any of them.
+const ACTIVITY = {};
+function activity() {
+  const key = `${cube().id}/${level().resolution}/${thresholdCode()}`;
+  if (ACTIVITY[key]) return ACTIVITY[key];
+  const rec = records(), T = nTimes(), n = level().nCells;
+  const counts = new Float64Array(T);
+  for (let t = 0; t < T; t++) counts[t] = (rec.offsets[t + 1] - rec.offsets[t]) / n;
+  const peak = Math.max(...counts, 1e-9);
+  const out = {share: counts, peak};
+  ACTIVITY[key] = out;
+  return out;
+}
+
+function renderTimeline() {
+  const host = document.getElementById('timeline');
+  if (!host) return;
+  const {share, peak} = activity();
+  const T = share.length;
+  const w = 100 / T;
+  const bars = [];
+  for (let t = 0; t < T; t++) {
+    const h = Math.max(2, (share[t] / peak) * 100);
+    const on = (S.isolated || S.playing) ? t === S.t : true;
+    bars.push(
+      `<span class="bar${t === S.t ? ' now' : ''}" data-step="${t}" ` +
+      `title="${cube().times[t]} · ${(share[t] * 100).toFixed(1)}% of cells above the floor" ` +
+      `style="left:${t * w}%;width:${w}%;height:${h}%;opacity:${on ? 1 : 0.45}"></span>`);
+  }
+  host.innerHTML = bars.join('');
+}
+
+// ------------------------------------------------------ the pinned feature
+// Everything known about one element, gathered once. The readout is the
+// only place a reader gets a number rather than a color, so it is worth
+// more than a value: the series it sits in, how it ranks against every
+// other feature, what the other models say about the same place, and - for
+// an asset - the number the grid would have handed it instead.
+function dossier(kind, element) {
+  const c = cube();
+  const series = seriesFor(kind, element);
+  const finite = Array.from(series).filter(isFinite);
+  const cut = c.domain[0] + S.threshold * (c.domain[1] - c.domain[0]);
+  const peakIdx = series.indexOf(Math.max(...finite));
+
+  // Rank among peers of the same kind at this step, which turns a number
+  // nobody can calibrate into a position in a population.
+  const n = kind === 'hex' ? level().nCells
+          : kind === 'pt' ? c.network.nPoints : c.network.nSegments;
+  const arr = codesFor(kind);
+  const mine = arr[S.t * n + element];
+  let above = 0, present = 0;
+  for (let i = 0; i < n; i++) {
+    const v = arr[S.t * n + i];
+    if (v === 0) continue;
+    present++;
+    if (v > mine) above++;
+  }
+
+  // The same place under every other model, at this step.
+  const others = CUBES.map((other, i) => {
+    if (i === S.model) return null;
+    const on = other.levels[Math.min(S.level, other.levels.length - 1)];
+    const width = kind === 'hex' ? on.nCells
+                : kind === 'pt' ? (other.network ? other.network.nPoints : 0)
+                : (other.network ? other.network.nSegments : 0);
+    if (!width || element >= width) return null;
+    const a = codesFor(kind, i, Math.min(S.level, other.levels.length - 1));
+    if (!a) return null;
+    const code = a[Math.min(S.t, other.times.length - 1) * width + element];
+    return {name: other.name, value: code === 0 ? NaN : decode(code, other.domain),
+            frac: code === 0 ? 0 : (code - 1) / (QUANT - 1)};
+  }).filter(Boolean);
+
+  // What the grid says about the cell this asset sits in. The gap between
+  // the two is the aggregation, per feature, rather than as a claim.
+  let grid = null;
+  if (kind !== 'hex' && c.network && c.network.containing) {
+    const map = c.network.containing[String(level().resolution)];
+    if (map) {
+      const which = kind === 'pt' ? map.points : map.segments;
+      const idx = which.array || (which.array = unpack(which));
+      const cell = idx[element];
+      if (cell !== map.miss) {
+        const hexCodes = codesFor('hex');
+        const code = hexCodes[S.t * level().nCells + cell];
+        grid = {cell: level().cells[cell], resolution: level().resolution,
+                value: code === 0 ? NaN : decode(code, c.domain)};
+      }
+    }
+  }
+
+  return {
+    series, finite, cut, peakIdx, now: series[S.t],
+    aboveFloor: finite.filter(v => v >= cut).length,
+    rank: above + 1, of: present, others, grid,
+  };
+}
+
+// Where the grid and the assets disagree most, right now. Without this the
+// comparison is only checkable one feature at a time, and the typical
+// feature agrees - which is the finding, but it leaves a reader with no way
+// to reach the cases that do not. Computed over the span set at the current
+// step and level, which is a few hundred lookups.
+const WORST = {};
+function worstGap() {
+  const c = cube();
+  if (!c.network || !c.network.containing) return null;
+  const key = `${c.id}/${level().resolution}/${S.t}`;
+  if (WORST[key] !== undefined) return WORST[key];
+  const map = c.network.containing[String(level().resolution)];
+  if (!map) { WORST[key] = null; return null; }
+  const idx = map.segments.array || (map.segments.array = unpack(map.segments));
+  const spans = codesFor('sp');
+  const hexes = codesFor('hex');
+  const nS = c.network.nSegments, nH = level().nCells;
+  let best = null;
+  for (let i = 0; i < nS; i++) {
+    const cell = idx[i];
+    if (cell === map.miss) continue;
+    const a = spans[S.t * nS + i], g = hexes[S.t * nH + cell];
+    if (a === 0 || g === 0) continue;
+    const gap = Math.abs(g - a);
+    if (!best || gap > best.gap) {
+      best = {span: i, gap,
+              asset: decode(a, c.domain), grid: decode(g, c.domain)};
+    }
+  }
+  WORST[key] = best;
+  return best;
+}
+
+function codesFor(kind, modelIdx, levelIdx) {
+  const c = modelIdx === undefined ? cube() : CUBES[modelIdx];
+  if (kind === 'hex') {
+    const raw = c.levels[levelIdx === undefined ? S.level : levelIdx];
+    return raw.codesArray || (raw.codesArray = unpack(raw.codes));
+  }
+  if (!c.network) return null;
+  const payload = kind === 'pt' ? c.network.pointCodes : c.network.segmentCodes;
+  return payload.array || (payload.array = unpack(payload));
+}
+
 function onPick(info) {
   if (!info || info.index < 0 || !info.layer) { S.pinned = null; renderReadout(); return; }
   const hit = resolve(info.layer.id, info.index);
@@ -683,27 +864,80 @@ function sparkline(series, domain) {
 function renderReadout() {
   const el = document.getElementById('readout');
   if (!el) return;
-  if (!S.pinned) { el.classList.remove('on'); document.body.classList.remove('pinned'); return; }
+  if (!S.pinned) {
+    el.classList.remove('on');
+    document.body.classList.remove('pinned');
+    return;
+  }
   const c = cube();
-  const series = seriesFor(S.pinned.kind, S.pinned.element);
-  const finite = Array.from(series).filter(isFinite);
-  const mean = finite.length ? finite.reduce((a, b) => a + b, 0) / finite.length : NaN;
-  const peakIdx = series.indexOf(Math.max(...finite));
-  const cut = c.domain[0] + S.threshold * (c.domain[1] - c.domain[0]);
-  const above = finite.filter(v => v >= cut).length;
-  const now = series[S.t];
+  const d = dossier(S.pinned.kind, S.pinned.element);
   const unit = c.unit ? ' ' + c.unit : '';
+  const pct = d.of ? Math.round((1 - (d.rank - 1) / Math.max(d.of - 1, 1)) * 100) : null;
+
+  // A difference smaller than one quantization step is not a difference
+  // this page can report. Printing "+0.000" for it claims a measurement
+  // where there is only a rounding.
+  const step = (c.domain[1] - c.domain[0]) / (QUANT - 1);
+  let gridRow = '';
+  if (d.grid) {
+    const diff = d.grid.value - d.now;
+    const tiny = Math.abs(diff) < step;
+    const worst = worstGap();
+    gridRow =
+      `<h3>grid against asset</h3>` +
+      `<div class="cmp"><span class="k">cell ${d.grid.cell.slice(0, 8)}…` +
+      ` · r${d.grid.resolution}</span>` +
+      `<span class="v">${fmt(d.grid.value, c.domain)}</span>` +
+      (tiny
+        ? `<span class="delta same">same</span></div>` +
+          `<p class="muted">Agreeing to within the byte this page ships. ` +
+          `Coarsen the grid and watch it come apart.</p>`
+        : `<span class="delta ${diff > 0 ? 'over' : 'under'}">` +
+          `${diff > 0 ? '+' : ''}${fmt(diff, c.domain)}</span></div>` +
+          `<p class="muted">What the grid would hand this asset at the ` +
+          `resolution on screen.</p>`) +
+      (worst && worst.span !== S.pinned.element && worst.gap > 1
+        ? `<p class="muted">Worst on the network at this step: ` +
+          `<a href="#" data-jump="${worst.span}">span ${worst.span}</a>, ` +
+          `grid ${fmt(worst.grid, c.domain)} against ${fmt(worst.asset, c.domain)}.</p>`
+        : '');
+  }
+
+  const otherRows = d.others.length
+    ? `<h3>the same place, every other model</h3>` + d.others.map(o =>
+        `<div class="cmp"><span class="k">${o.name}</span>` +
+        `<span class="track"><i style="width:${Math.round(o.frac * 100)}%"></i></span>` +
+        `<span class="v">${isFinite(o.value) ? fmt(o.value) : '--'}</span></div>`).join('')
+    : '';
+
   el.innerHTML =
     `<button class="close" aria-label="close">&times;</button>` +
     `<h2>${S.pinned.label}</h2>` +
     `<p class="sub">${c.name} · ${c.times[S.t]}</p>` +
-    `<p class="now">${fmt(now, c.domain)}${unit}</p>` +
-    `<p class="stats">peak ${fmt(Math.max(...finite))} on ${c.times[peakIdx]} · ` +
-    `mean ${fmt(mean)} · ${above} of ${series.length} steps above the floor</p>` +
-    sparkline(series, c.domain);
+    `<p class="now">${fmt(d.now, c.domain)}${unit}</p>` +
+    `<p class="stats">` +
+    (pct === null ? '' : `<b>${pct}th percentile</b> of ${d.of.toLocaleString()} at this step · `) +
+    `peak ${fmt(Math.max(...d.finite), c.domain)} on ${c.times[d.peakIdx]} · ` +
+    `mean ${fmt(d.finite.reduce((a, b) => a + b, 0) / (d.finite.length || 1), c.domain)} · ` +
+    `${d.aboveFloor} of ${d.series.length} steps above the floor</p>` +
+    sparkline(d.series, c.domain) +
+    `<p class="axis"><span>${c.times[0]}</span><span>${c.times[c.times.length - 1]}</span></p>` +
+    gridRow + otherRows;
   el.classList.add('on');
   document.body.classList.add('pinned');
-  el.querySelector('.close').addEventListener('click', () => { S.pinned = null; renderReadout(); });
+  el.querySelector('.close').addEventListener('click', () => {
+    S.pinned = null;
+    renderReadout();
+  });
+  const jump = el.querySelector('[data-jump]');
+  if (jump) jump.addEventListener('click', ev => {
+    ev.preventDefault();
+    const span = Number(jump.dataset.jump);
+    S.pinned = {kind: 'sp', element: span, label: labelFor('sp', span)};
+    if (S.geometry === 'hex') setGeometryExternal('network');
+    renderReadout();
+    draw();
+  });
 }
 
 // ------------------------------------------------------------- transport
@@ -713,6 +947,9 @@ function tick() {
   syncTime();
   draw();
   renderReadout();
+  // Deliberately not writing the hash here: playback would rewrite the
+  // address bar every frame, and the step it happened to stop on is not a
+  // state anyone chose. Pausing records it.
 }
 function setPlaying(on) {
   S.playing = on;
@@ -726,9 +963,11 @@ function setPlaying(on) {
   if (timer) { clearInterval(timer); timer = null; }
   if (on) timer = setInterval(tick, 1000 / S.fps);
   draw();
+  if (!on) writeHash();
 }
 
 function syncTime() {
+  renderTimeline();
   const slider = document.getElementById('time');
   const label = document.getElementById('step');
   if (slider) {
@@ -743,6 +982,11 @@ function syncTime() {
       ? cube().times[S.t]
       : cube().times[S.t] + ' · all ' + nTimes();
   }
+}
+
+function syncWhat() {
+  const el = document.getElementById('model-what');
+  if (el) el.textContent = cube().description || '';
 }
 
 function syncLevel() {
@@ -792,7 +1036,43 @@ function syncLegend() {
 }
 
 function syncAll() {
-  syncLevel(); syncTime(); syncThreshold(); syncLegend(); renderReadout(); draw();
+  syncWhat(); syncLevel(); syncTime(); syncThreshold(); syncLegend();
+  renderTimeline(); renderReadout(); draw();
+  writeHash();
+}
+
+// The whole view is eight numbers, so it fits in a fragment. A reader who
+// finds something is otherwise unable to show it to anyone - they can send
+// the page, not the thing they saw on it.
+let hashLock = false;
+function writeHash() {
+  if (hashLock) return;
+  const p = [S.model, S.level, S.geometry, S.ramp, S.t,
+             S.isolated ? 1 : 0, Math.round(S.threshold * 1000)];
+  const next = '#' + p.join(',');
+  if (location.hash !== next) history.replaceState(null, '', next);
+}
+
+function readHash() {
+  const raw = (location.hash || '').replace(/^#/, '');
+  if (!raw) return false;
+  const p = raw.split(',');
+  if (p.length < 7) return false;
+  const model = Number(p[0]);
+  if (!(model >= 0 && model < CUBES.length)) return false;
+  S.model = model;
+  S.level = Math.min(Math.max(Number(p[1]) || 0, 0), cube().levels.length - 1);
+  if (['hex', 'network', 'both'].includes(p[2])) S.geometry = p[2];
+  if (RAMPS[p[3]]) S.ramp = p[3];
+  S.t = Math.min(Math.max(Number(p[4]) || 0, 0), nTimes() - 1);
+  S.isolated = p[5] === '1';
+  S.threshold = Math.min(Math.max((Number(p[6]) || 0) / 1000, 0), 1);
+  if (!cube().network && S.geometry !== 'hex') S.geometry = 'hex';
+  return true;
+}
+
+function resetView() {
+  DECK.setProps({initialViewState: Object.assign({}, fitView(), {transitionDuration: 420})});
 }
 
 (function wire() {
@@ -835,16 +1115,19 @@ function syncAll() {
     syncAll();
   });
   const ramp = document.getElementById('ramp');
-  if (ramp) ramp.addEventListener('change', () => { S.ramp = ramp.value; syncLegend(); draw(); });
+  if (ramp) ramp.addEventListener('change', () => {
+    S.ramp = ramp.value; syncLegend(); draw(); writeHash();
+  });
 
-  function setGeometry(g) {
+  setGeometryExternal = function setGeometry(g) {
     S.geometry = g;
     const shows = k => (k === 'hex' ? g !== 'network' : g !== 'hex');
     if (S.pinned && !shows(S.pinned.kind)) S.pinned = null;
     document.querySelectorAll('#geometry button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.geometry === g)));
     syncAll();
-  }
+  };
+  const setGeometry = setGeometryExternal;
   document.querySelectorAll('#geometry button').forEach(b =>
     b.addEventListener('click', () => setGeometry(b.dataset.geometry)));
 
@@ -855,7 +1138,7 @@ function syncAll() {
       S.t = Number(time.value);
       if (!S.isolated) { S.isolated = true; syncStack(); }
       setPlaying(false);
-      syncTime(); draw(); renderReadout();
+      syncTime(); draw(); renderReadout(); writeHash();
     });
   }
   const play = document.getElementById('play');
@@ -874,26 +1157,52 @@ function syncAll() {
   }
   const stack = document.getElementById('stack');
   if (stack) stack.addEventListener('click', () => {
-    S.isolated = !S.isolated; syncStack(); syncTime(); draw();
+    S.isolated = !S.isolated; syncStack(); syncTime(); draw(); writeHash();
   });
   syncStack();
+
+  const strip = document.getElementById('timeline');
+  if (strip) strip.addEventListener('click', e => {
+    const bar = e.target.closest('.bar');
+    if (!bar) return;
+    setPlaying(false);
+    S.t = Number(bar.dataset.step);
+    if (!S.isolated) { S.isolated = true; syncStack(); }
+    syncTime(); draw(); renderReadout(); writeHash();
+  });
 
   const thr = document.getElementById('threshold');
   if (thr) thr.addEventListener('input', () => {
     S.threshold = Number(thr.value) / 1000;
     // The readout counts steps above the floor, so moving the floor without
     // redrawing it leaves a number on screen that is simply wrong.
-    syncThreshold(); draw(); renderReadout();
+    syncThreshold(); draw(); renderReadout(); writeHash();
   });
   document.addEventListener('keydown', e => {
+    if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+    if (e.key === 'r' || e.key === 'R') { resetView(); return; }
     if (e.key === ' ') { e.preventDefault(); setPlaying(!S.playing); }
     if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
       setPlaying(false);
       const d = e.key === 'ArrowRight' ? 1 : -1;
       S.t = Math.min(Math.max(S.t + d, 0), nTimes() - 1);
-      syncTime(); draw(); renderReadout();
+      syncTime(); draw(); renderReadout(); writeHash();
     }
   });
+
+  // A shared link has to land on the state it was taken from, which means
+  // reading the fragment before the first paint rather than after it.
+  hashLock = true;
+  const restored = readHash();
+  hashLock = false;
+  if (restored) {
+    if (model) model.value = String(S.model);
+    if (ramp) ramp.value = S.ramp;
+    if (thr) thr.value = String(Math.round(S.threshold * 1000));
+    document.querySelectorAll('#geometry button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.geometry === S.geometry)));
+    syncStack();
+  }
   syncAll();
 })();
 </script>
@@ -1000,6 +1309,9 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
             "stroke": layer.stroke,
         }
     if isinstance(layer, CubeLayer):
+        import h3
+        import numpy as np
+
         from plat.data import QUANTIZE_LEVELS, encode, quantize
 
         # Values rather than colors, one byte each. Shipping the ramp applied
@@ -1043,6 +1355,44 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
         network = None
         if layer.network is not None:
             net = layer.network
+            # Which grid cell contains each asset, per resolution. This is
+            # what lets a reader click one span and see both numbers - its
+            # own, and the one the grid would have handed it - instead of
+            # taking the page's word for what the aggregation costs. The
+            # sentinel is the cell count, meaning "off the grid", because
+            # an asset outside the covered area has no cell rather than
+            # cell zero.
+            mids = net.midpoints()
+            containing = {}
+            for resolution, frame in layer.levels():
+                index = {str(c): i for i, c in enumerate(frame.cells)}
+                miss = frame.n_cells
+
+                def lookup(lon, lat, index=index, miss=miss, resolution=resolution):
+                    try:
+                        return index.get(
+                            h3.latlng_to_cell(float(lat), float(lon), resolution), miss
+                        )
+                    except Exception:
+                        return miss
+
+                containing[str(resolution)] = {
+                    "points": encode(
+                        np.asarray(
+                            [
+                                lookup(lo, la)
+                                for lo, la in zip(net.point_lon, net.point_lat, strict=True)
+                            ],
+                            dtype=np.uint32,
+                        ),
+                        "uint32",
+                    ),
+                    "segments": encode(
+                        np.asarray([lookup(m[0], m[1]) for m in mids], dtype=np.uint32),
+                        "uint32",
+                    ),
+                    "miss": int(miss),
+                }
             network = {
                 "nPoints": net.n_points,
                 "nSegments": net.n_segments,
@@ -1051,12 +1401,14 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
                 "pointCodes": encode(quantize(net.point_values, domain).ravel(), "uint8"),
                 "segments": [s.tolist() for s in net.segments],
                 "segmentCodes": encode(quantize(net.segment_values, domain).ravel(), "uint8"),
+                "containing": containing,
             }
         span = domain[1] - domain[0]
         return {
             **base,
             "kind": "cube",
             "unit": layer.unit,
+            "description": layer.description,
             "levels": levels,
             "network": network,
             "domain": list(domain),
@@ -1142,13 +1494,13 @@ def _controls_html(layers: list[Layer]) -> str:
     ramp_options = "".join(f'<option value="{name}">{name}</option>' for name in _RAMP_NAMES)
     return (
         '<div class="plat-panel" id="controls">'
-        "<h2>space-time cube</h2>"
-        + model_group
-        + '<div class="grp"><label for="level">resolution</label>'
+        "<h2>space-time cube</h2>" + model_group + '<p class="what" id="model-what"></p>'
+        '<div class="grp"><label for="level">resolution</label>'
         '<select id="level"></select>'
         '<p class="hint" id="coarse-note"></p></div>'
         + geometry
         + '<div class="grp"><label>time</label>'
+        '<div id="timeline" title="share of cells above the floor, by step"></div>'
         '<div class="transport">'
         '<button id="play" aria-label="play">&#9654;</button>'
         '<button id="stack" aria-pressed="true" '
@@ -1158,7 +1510,7 @@ def _controls_html(layers: list[Layer]) -> str:
         '<input type="range" id="speed" min="1" max="16" value="4" step="1" '
         'aria-label="playback speed">'
         '<p class="hint"><span id="speed-val">4 steps/s</span> · space plays, '
-        "arrows step</p></div>"
+        "arrows step, <kbd>r</kbd> refits the view</p></div>"
         '<div class="grp"><label for="threshold">floor</label>'
         '<input type="range" id="threshold" min="0" max="1000" value="0" step="1" '
         'aria-label="value floor">'

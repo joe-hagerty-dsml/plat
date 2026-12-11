@@ -253,3 +253,73 @@ def test_the_payload_shrinks_when_a_resolution_is_dropped():
     small = len(plat.Map(title="T").add(native_only).to_html())
     assert big > small
     assert big < small * 1.6
+
+
+# ------------------------------------------------------------------ wiring
+def test_every_control_the_panel_renders_is_actually_wired():
+    """A control that renders and does nothing is worse than no control.
+
+    The panel is built in Python and driven in JavaScript, with the element
+    id as the only thing joining them. Nothing checks that join at import
+    time, so a renamed id - or a handler that was never added - produces a
+    widget that moves and changes nothing, which reads as a broken page
+    rather than a missing feature.
+    """
+    layer = CubeLayer(name="a", frame=cube(), resolutions=(8,), network=network())
+    html = plat.Map(title="T").add(CubeLayer(name="b", frame=cube())).add(layer).to_html()
+    body = html[html.index("<body>") :]
+    ids = set(re.findall(r'id="([a-z\-]+)"', body))
+    # Panels and containers are not controls.
+    controls = ids - {
+        "map",
+        "title",
+        "legend",
+        "legend-rows",
+        "controls",
+        "readout",
+        "left-stack",
+        "coarse-note",
+        "thr-val",
+        "speed-val",
+        "step",
+        "model-what",
+    }
+    script = body[body.index("<script>") :]
+    for name in sorted(controls):
+        assert f"getElementById('{name}')" in script or f"#{name}" in script, (
+            f"control {name!r} is rendered but never read by the page"
+        )
+
+
+def test_the_view_survives_a_round_trip_through_the_address_bar():
+    """Shareable state, asserted structurally.
+
+    A reader who finds something can otherwise only send the page, not the
+    thing they saw on it. The round trip itself needs a browser; what is
+    checkable here is that the fragment is both written and read, and that
+    reading happens during setup rather than after the first paint.
+    """
+    from plat.renderers import deck
+
+    t = deck._TEMPLATE
+    assert "function writeHash" in t and "function readHash" in t
+    assert "readHash()" in t, "the fragment is written but never read back"
+    # Every control that changes what is on screen records it.
+    assert t.count("writeHash()") >= 7
+    # Playback must not rewrite history every frame.
+    tick = t[t.index("function tick()") : t.index("function setPlaying")]
+    assert "writeHash" not in tick
+
+
+def test_the_keyboard_shortcuts_the_panel_advertises_exist():
+    """The panel tells the reader three keys work. They have to work."""
+    from plat.renderers import deck
+
+    html = plat.Map(title="T").add(CubeLayer(name="a", frame=cube())).to_html()
+    advertised = html[html.index("space plays") :]
+    advertised = advertised[: advertised.index("</p>")]
+    handler = deck._TEMPLATE[deck._TEMPLATE.index("addEventListener('keydown'") :]
+    handler = handler[: handler.index("\n  });")]
+    for key, token in (("space", "' '"), ("arrows", "ArrowRight"), ("r", "'r'")):
+        assert key in advertised, f"{key} is not advertised to the reader"
+        assert token in handler, f"{key} is advertised but not handled"

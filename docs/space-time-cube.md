@@ -145,14 +145,55 @@ which and why.
 
 ## Clicking a feature
 
-Any hexagon, structure or span reports its own history. The readout gives
-the value at the step in focus, the peak and when it happened, the mean,
-how many steps clear the floor, and a sparkline with the floor drawn across
-it and the current step marked.
+Any hexagon, structure or span opens a dossier on itself, which is the only
+place in the viewer a reader gets a number rather than a color.
 
-The series is read from the same array the geometry was drawn from, so the
-chart and the cell cannot disagree. Clicking also moves the clock to the
-slice that was clicked, because that is the moment being asked about.
+**Its own series** — value at the step in focus, peak and when it happened,
+mean, how many steps clear the floor, and a sparkline with the floor drawn
+across it and the current step marked. Read from the same array the geometry
+was drawn from, so the chart and the cell cannot disagree.
+
+**Where it ranks** — percentile against every other feature of its kind at
+this step. A hazard index nobody can calibrate becomes a position in a
+population, which is the form the question is usually asked in: is this one
+of the bad ones.
+
+**The same place under every other model** — a compact row per model, so
+the cross-model comparison the selector otherwise makes you do from memory
+is just there. A span high in galloping and low in wet snow is a different
+maintenance problem from one high in both.
+
+**The grid against the asset** — for a structure or span, the value the
+grid would have handed it at the resolution on screen, and the gap. Where
+the gap is smaller than one quantization step the readout says *same*
+rather than printing a zero it cannot stand behind.
+
+Because the typical asset agrees with its cell, the readout also names the
+**worst disagreement anywhere on the network at this step**, as a link that
+pins it. Without that the comparison is only checkable one feature at a
+time, and the reader would have to go hunting for the cases that make the
+point.
+
+Clicking also moves the clock to the slice that was clicked, because that
+is the moment being asked about.
+
+## Finding the step worth looking at
+
+Above the transport is a strip of bars, one per step, each the share of
+cells above the floor at that step. It is the cheapest useful thing a cube
+can say — *which moments matter* — and it answers before the reader has
+scrubbed through anything. Clicking a bar goes to that step.
+
+## Sharing what you found
+
+The view is eight numbers, so it lives in the URL fragment: model,
+resolution, geometry, ramp, step, stacked or isolated, and floor. Every
+control writes it and the page reads it before the first paint, so a link
+lands on the state it was taken from.
+
+Playback deliberately does not write it. Rewriting the address bar sixteen
+times a second is not useful, and the step an animation happened to stop on
+is not a state anyone chose. Pausing records it.
 
 ## Wire format
 

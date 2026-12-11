@@ -186,6 +186,12 @@ class CubeLayer(Layer):
     coarsen_how: str = "max"
     network: NetworkCubeFrame | None = None
     unit: str = ""
+    description: str = ""
+    """One line on what this model is and what its number means.
+
+    A selector listing six models by name tells a reader which one is
+    showing and nothing about what it measures, which is the difference
+    between a control and a label. Shown under the chooser."""
 
     def __post_init__(self) -> None:
         super().__post_init__()

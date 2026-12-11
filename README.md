@@ -111,8 +111,19 @@ Each time step becomes a translucent slice at its own altitude, and the page
 opens tilted because a stack seen from overhead is just a map. From there the
 reader drives it: **play** through the series, change **resolution**, switch
 between the hex grid and the **network** the model was run against, move the
-**floor**, change the **ramp**, and click any hexagon, structure or span to get
-its own history as a sparkline.
+**floor**, change the **ramp**, and click any hexagon, structure or span.
+
+A click opens a dossier, not a tooltip: the feature's own series, its
+percentile against every peer at that step, the same place under every other
+model, and — for an asset — the number the grid would have handed it, with the
+gap. Since the typical asset agrees with its cell, the readout also links to
+the worst disagreement anywhere on the network at that step, so the comparison
+is reachable rather than theoretical.
+
+A strip above the transport shows the share of cells above the floor per step,
+which says which moments are worth looking at before the reader looks at any of
+them. And the whole view is eight numbers in the URL fragment, so a link lands
+on the state it was taken from.
 
 Every one of those was a decision frozen into the file before. The page now
 ships **values rather than colors** — one byte per cell per step, zero reserved
