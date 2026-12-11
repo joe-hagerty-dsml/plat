@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from plat.data import HexFrame, PathFrame, PointFrame
+from plat.data import CubeFrame, HexFrame, PathFrame, PointFrame
 from plat.palette import ColorScale, sequential
 
 
@@ -128,6 +128,96 @@ class PointLayer(Layer):
 
     def summary(self) -> dict[str, Any]:
         return {"type": "point", "name": self.name, "features": len(self.frame)}
+
+
+@dataclass
+class CubeLayer(Layer):
+    """A space-time cube: H3 cells stacked by time step.
+
+    A map answers *where*. A hazard model, a forecast and a price surface all
+    answer *where and when*, and flattening the time axis to draw a map is
+    the step that makes such a product look authoritative and act useless.
+    This layer keeps the axis: each time step becomes a translucent slice at
+    its own altitude, and the stack is the cube.
+
+    Only cells above ``threshold`` are drawn, per slice. That is not a
+    cosmetic choice. A full cube is ``n_cells x n_times`` polygons, and for a
+    field that is mostly quiet the occupied fraction is small - so the
+    threshold is what makes the thing render at all, and
+    :meth:`summary` reports how much it dropped so the reduction is never
+    silent.
+
+    Parameters
+    ----------
+    frame:
+        The cube itself.
+    slice_height_m:
+        Vertical spacing between consecutive time steps, in metres of map
+        altitude. Larger values separate the slices; smaller ones make the
+        stack read as a volume.
+    threshold:
+        Values at or below this are not drawn.
+    base_altitude_m:
+        Altitude of the first slice.
+    """
+
+    frame: CubeFrame | None = None
+    scale: ColorScale | None = None
+    slice_height_m: float = 900.0
+    threshold: float = 0.0
+    base_altitude_m: float = 0.0
+    stroke: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.frame is None:
+            raise ValueError("CubeLayer requires a frame")
+        if self.slice_height_m <= 0:
+            raise ValueError(f"slice_height_m must be positive, got {self.slice_height_m}")
+        finite = self.frame.values[np.isfinite(self.frame.values)]
+        if finite.size == 0:
+            raise ValueError("the cube has no finite values to draw")
+        if self.scale is None:
+            lo, hi = float(finite.min()), float(finite.max())
+            if hi <= lo:
+                hi = lo + 1.0
+            self.scale = sequential((lo, hi))
+
+    def occupancy(self) -> tuple[np.ndarray, np.ndarray]:
+        """Indices of the (time, cell) pairs that will be drawn."""
+        mask = self.frame.occupied(self.threshold)
+        return np.nonzero(mask)
+
+    def slices(self) -> dict[str, Any]:
+        """Flattened draw records: which cell, at what altitude, in what colour."""
+        t_idx, c_idx = self.occupancy()
+        values = self.frame.values[t_idx, c_idx]
+        altitudes = self.base_altitude_m + t_idx.astype(float) * self.slice_height_m
+        return {
+            "cell": c_idx.astype(np.uint32),
+            "time": t_idx.astype(np.uint16),
+            "altitude": altitudes.astype(np.float32),
+            "rgba": self.scale.to_rgba(values, alpha=int(self.opacity * 255)),
+            "values": values.astype(np.float32),
+        }
+
+    def bounds(self):
+        return self.frame.bounds()
+
+    def summary(self) -> dict[str, Any]:
+        drawn = int(self.frame.occupied(self.threshold).sum())
+        total = self.frame.n_cells * self.frame.n_times
+        return {
+            "type": "cube",
+            "name": self.name,
+            "cells": self.frame.n_cells,
+            "times": self.frame.n_times,
+            "drawn": drawn,
+            "dropped_by_threshold": total - drawn,
+            "occupancy": round(drawn / total, 4) if total else 0.0,
+            "resolutions": sorted(self.frame.resolutions),
+            "domain": list(self.scale.domain),
+        }
 
 
 @dataclass

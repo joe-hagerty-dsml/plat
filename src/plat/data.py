@@ -230,6 +230,94 @@ class PointFrame:
 
 
 @dataclass
+class CubeFrame:
+    """H3 cells with a value per cell **per time step**.
+
+    The frame a space-time cube needs. ``values`` is ``(n_times, n_cells)``,
+    which is the orientation the hazard and forecast libraries produce and
+    the one that slices cheaply by time.
+
+    Parameters
+    ----------
+    cells:
+        H3 cell identifiers, one per column of ``values``.
+    times:
+        Labels for each row. Anything string-able - dates, ISO timestamps,
+        step numbers - since the renderer only shows them.
+    values:
+        Shape ``(len(times), len(cells))``.
+    """
+
+    cells: np.ndarray
+    times: np.ndarray
+    values: np.ndarray
+
+    def __post_init__(self) -> None:
+        self.cells = np.asarray(self.cells, dtype=object)
+        self.times = np.asarray([str(t) for t in np.asarray(self.times).ravel()], dtype=object)
+        self.values = np.asarray(self.values, dtype=float)
+        if self.values.ndim != 2:
+            raise ValueError(f"values must be 2-D (times x cells), got {self.values.ndim}-D")
+        if self.values.shape != (self.times.size, self.cells.size):
+            raise ValueError(
+                "values must be (len(times), len(cells)): "
+                f"got {self.values.shape} against ({self.times.size}, {self.cells.size})"
+            )
+        if self.cells.size == 0 or self.times.size == 0:
+            raise ValueError("a cube needs at least one cell and one time step")
+
+    def __len__(self) -> int:
+        return int(self.values.size)
+
+    @property
+    def n_cells(self) -> int:
+        return int(self.cells.size)
+
+    @property
+    def n_times(self) -> int:
+        return int(self.times.size)
+
+    @property
+    def resolutions(self) -> set[int]:
+        _require_h3()
+        return {h3.get_resolution(str(c)) for c in self.cells}
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        _require_h3()
+        lats, lons = [], []
+        for c in self.cells:
+            lat, lon = h3.cell_to_latlng(str(c))
+            lats.append(lat)
+            lons.append(lon)
+        return (min(lons), min(lats), max(lons), max(lats))
+
+    def boundaries(self) -> np.ndarray:
+        """Ring coordinates per cell, closed, as ``(n_cells, 7, 2)`` lon/lat.
+
+        Sent once for the whole cube rather than once per time step. A slice
+        then costs an index and a colour instead of seven coordinate pairs,
+        which is the difference between a cube that loads and one that does
+        not.
+        """
+        _require_h3()
+        rings = []
+        for c in self.cells:
+            ring = [(lng, lat) for lat, lng in h3.cell_to_boundary(str(c))]
+            # H3 cells are hexagons except the twelve pentagons; pad a
+            # pentagon by repeating its last vertex so the array stays
+            # rectangular and the GPU sees a degenerate edge rather than a
+            # ragged buffer.
+            while len(ring) < 6:
+                ring.append(ring[-1])
+            rings.append(ring[:6] + [ring[0]])
+        return np.asarray(rings, dtype=float)
+
+    def occupied(self, threshold: float) -> np.ndarray:
+        """Boolean mask of (time, cell) entries worth drawing."""
+        return np.isfinite(self.values) & (self.values > threshold)
+
+
+@dataclass
 class PathFrame:
     """Connected features - conductors, feeders, pipelines."""
 

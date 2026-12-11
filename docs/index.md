@@ -28,3 +28,5 @@ behind them come from `benchmarks/bench_renderers.py`.
 - **Caveats are stated where the claim is.** The renderer comparison names
   what the fallback cannot do, and the palette page names where eight hues
   stop being distinguishable.
+
+| [Space-time cube](space-time-cube.md) | Volumes rather than maps: the time axis, kept |

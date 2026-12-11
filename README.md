@@ -87,6 +87,29 @@ Rendering speed inside a browser cannot be measured from Python, so the
 benchmark reports the things that cause it — page weight, node count and
 generation time — rather than asserting a frame rate it cannot observe.
 
+## Space-time cubes
+
+Most of what gets drawn on a map answers *where and when*. Flattening the time
+axis to fit a map throws away the two questions an operator actually has: when
+does this start, and is it still getting worse.
+
+```python
+cube = plat.CubeLayer(name="Galloping onset", frame=plat.CubeFrame(cells, days, values),
+                      threshold=0.22, slice_height_m=1150.0)
+m = plat.Map(title="Space-time cube", mode="dark")
+m.add(cube, legend="onset")
+m.save("cube.html")
+```
+
+Each time step becomes a translucent slice at its own altitude, the page opens
+with the camera tilted because a stack seen from overhead is just a map, and the
+panel carries a scrubber that isolates one step without hiding the volume around
+it. Pass several cubes and it grows a model selector.
+
+The threshold is not cosmetic. A full cube is `n_cells × n_times` polygons, and
+`summary()` reports how much was dropped so the reduction is never silent. Full
+detail in [docs/space-time-cube.md](docs/space-time-cube.md).
+
 ## Design
 
 **Color is chosen by the job the data does**, not by taste: one hue light-to-dark
