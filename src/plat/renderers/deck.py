@@ -32,6 +32,14 @@ VIEWPORT_PX = 1100.0
 
 DECK_VERSION = "9.0.33"
 MAPLIBRE_VERSION = "4.7.1"
+# deck.gl's standalone bundle does not contain h3-js. It externalizes it and
+# looks for a global, so H3HexagonLayer initializes against an empty module
+# and fails with "getResolution is not a function" - on the console, where
+# nothing was reading. The layer then draws nothing at all while reporting
+# itself visible with the right feature count, which is why this survived
+# every payload test the suite has: the bytes were always correct and the
+# canvas was always empty. Loading h3-js is the whole fix.
+H3_VERSION = "4.1.0"
 
 BASEMAPS = {
     # CARTO's open styles: no token, and both modes are designed rather than
@@ -47,6 +55,7 @@ _TEMPLATE = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
+<script src="https://unpkg.com/h3-js@__H3__/dist/h3-js.umd.js"></script>
 <script src="https://unpkg.com/deck.gl@__DECK__/dist.min.js"></script>
 <script src="https://unpkg.com/maplibre-gl@__MAPLIBRE__/dist/maplibre-gl.js"></script>
 <link href="https://unpkg.com/maplibre-gl@__MAPLIBRE__/dist/maplibre-gl.css" rel="stylesheet">
@@ -64,7 +73,14 @@ _TEMPLATE = """<!doctype html>
   #title { top: 14px; left: 14px; max-width: 23rem; }
   #title h1 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
   #title p { margin: 5px 0 0; font-size: 12px; color: __MUTED__; }
-  #legend { bottom: 18px; left: 14px; }
+  /* Readout and legend share a left-hand column rather than competing with
+     the controls for the right edge. Putting the readout on the right meant
+     that pinning a feature clipped the panel above it and took the ramp
+     chooser off screen entirely. */
+  #left-stack { position: absolute; left: 14px; bottom: 18px; z-index: 2;
+                display: flex; flex-direction: column; gap: 10px;
+                max-height: calc(100% - 128px); }
+  #left-stack .plat-panel { position: relative; inset: auto; }
   #legend .row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
   #legend .sw { width: 15px; height: 15px; border-radius: 3px; }
   #legend .lbl { font-variant-numeric: tabular-nums; color: __MUTED__; }
@@ -73,9 +89,6 @@ _TEMPLATE = """<!doctype html>
 
   #controls { top: 14px; right: 14px; width: 270px; overflow-y: auto;
               max-height: calc(100% - 28px); }
-  /* With a feature pinned the two right-hand panels share the edge, so the
-     controls give up the space rather than sliding underneath. */
-  body.pinned #controls { max-height: calc(58% - 28px); }
   #controls .grp { margin: 0 0 11px; }
   #controls .grp:last-child { margin-bottom: 0; }
   #controls label { display: block; font-size: 11px; letter-spacing: .05em;
@@ -103,8 +116,7 @@ _TEMPLATE = """<!doctype html>
                      font-size: 12px; text-align: right; }
   #controls .hint { margin: 5px 0 0; font-size: 11px; color: __MUTED__; line-height: 1.35; }
 
-  #readout { bottom: 18px; right: 14px; width: 272px; display: none;
-             max-height: calc(100% - 28px); overflow-y: auto; }
+  #readout { width: 272px; display: none; flex: 0 1 auto; overflow-y: auto; }
   #readout.on { display: block; }
   #readout h2 { margin: 0 0 2px; font-size: 13px; }
   #readout .sub { font-size: 11px; color: __MUTED__; margin: 0 0 8px; }
@@ -122,11 +134,25 @@ _TEMPLATE = """<!doctype html>
     border: 1px solid __GRID__ !important; border-radius: 8px !important;
     padding: 7px 9px !important;
   }
-  @media (max-width: 720px) {
-    #controls { width: auto; left: 14px; right: 14px; top: auto; bottom: 14px; }
-    #readout { left: 14px; right: 14px; width: auto; bottom: 14px; }
-    #title { max-width: none; right: 14px; }
+  @media (max-width: 720px), (max-height: 620px) {
+    /* The panel cannot be allowed to become the page. Prose hints are the
+       bulk of its height and are the part a small screen can spare; every
+       hint carrying a live number keeps its place. */
+    #controls { width: auto; left: 14px; right: 14px; top: auto; bottom: 14px;
+                max-height: 46vh; }
+    #controls .hint { display: none; }
+    #controls .hint#thr-val, #controls .hint#coarse-note { display: block; }
+    #left-stack { right: 14px; bottom: 14px; max-height: 40vh; }
+    #readout { width: auto; }
     #legend { display: none; }
+    #title { max-width: none; right: 14px; }
+    #title p { display: none; }
+    /* Both panels anchor to the bottom edge, so with a feature pinned they
+       land on top of each other and the readout - the thing just asked for -
+       is the one that ends up behind. The heights are pinned rather than
+       measured so the stacking is arithmetic instead of a guess. */
+    body.pinned #controls { max-height: 30vh; }
+    body.pinned #left-stack { bottom: calc(30vh + 24px); max-height: 38vh; }
   }
 </style>
 </head>
@@ -136,9 +162,9 @@ _TEMPLATE = """<!doctype html>
   <h1>__TITLE__</h1>
   __SUBTITLE__
 </div>
-__LEGEND_HTML__
+<div id="left-stack">__READOUT_HTML__
+__LEGEND_HTML__</div>
 __CONTROLS_HTML__
-__READOUT_HTML__
 <script>
 const SPEC = __SPEC__;
 const RAMPS = __RAMPS__;
@@ -189,11 +215,23 @@ const QUANT = SPEC.quantLevels;
 function decode(code, domain) {
   return domain[0] + (code - 1) / (QUANT - 1) * (domain[1] - domain[0]);
 }
-function fmt(v) {
+// Values arrive quantized, so printing more digits than the step carries
+// invents precision. A 0-to-1 field in 254 levels resolves 0.004, and
+// writing "0.850" against that claims three decimals the number does not
+// have - two cells a thousandth apart are the same byte and always print
+// the same string anyway. Digits are chosen from the step instead.
+function digitsFor(domain) {
+  const step = (domain[1] - domain[0]) / (QUANT - 1);
+  if (!(step > 0) || !isFinite(step)) return 3;
+  return Math.min(6, Math.max(0, Math.ceil(-Math.log10(step))));
+}
+function fmt(v, domain) {
   if (!isFinite(v)) return '--';
   const a = Math.abs(v);
-  if (a >= 1000 || (a < 0.01 && a > 0)) return v.toExponential(2);
-  return v.toFixed(a >= 100 ? 1 : a >= 1 ? 2 : 3);
+  if (a >= 1000) return v.toExponential(2);
+  const d = domain ? digitsFor(domain) : (a >= 100 ? 1 : a >= 1 ? 2 : 3);
+  if (a > 0 && a < Math.pow(10, -d)) return v.toExponential(1);
+  return v.toFixed(d);
 }
 
 // ---------------------------------------------------------------- state
@@ -526,7 +564,8 @@ const DECK = new deck.DeckGL({
     }
     const hit = resolve(layer.id, index);
     if (!hit) return null;
-    return {html: `<b>${hit.label}</b><br/>${fmt(hit.value)} ${cube().unit || ''}` +
+    return {html: `<b>${hit.label}</b><br/>${fmt(hit.value, cube().domain)} ` +
+                  `${cube().unit || ''}` +
                   `<br/><span style="opacity:.65">click for its history</span>`};
   },
 });
@@ -541,6 +580,11 @@ function draw() {
 // about it. Doing that here keeps every readout honest about which feature
 // it is describing.
 function resolve(layerId, index) {
+  // A page can carry no cube at all - a plain choropleth, a point map - and
+  // the tooltip still runs over whatever is there. Without this guard that
+  // path dereferences an undefined cube and the whole handler throws, which
+  // took out picking on every non-cube map the renderer produces.
+  if (!CUBES.length) return null;
   const c = cube();
   if (!layerId.startsWith(c.id + '-')) return null;
   const rest = layerId.slice(c.id.length + 1);
@@ -558,6 +602,7 @@ function resolve(layerId, index) {
 }
 
 function labelFor(kind, el) {
+  if (!CUBES.length) return '';
   const c = cube();
   if (kind === 'hex') return `${level().cells[el]} · r${level().resolution}`;
   if (kind === 'pt') return `structure ${el}`;
@@ -652,7 +697,7 @@ function renderReadout() {
     `<button class="close" aria-label="close">&times;</button>` +
     `<h2>${S.pinned.label}</h2>` +
     `<p class="sub">${c.name} · ${c.times[S.t]}</p>` +
-    `<p class="now">${fmt(now)}${unit}</p>` +
+    `<p class="now">${fmt(now, c.domain)}${unit}</p>` +
     `<p class="stats">peak ${fmt(Math.max(...finite))} on ${c.times[peakIdx]} · ` +
     `mean ${fmt(mean)} · ${above} of ${series.length} steps above the floor</p>` +
     sparkline(series, c.domain);
@@ -717,7 +762,7 @@ function syncThreshold() {
   const cut = c.domain[0] + S.threshold * (c.domain[1] - c.domain[0]);
   const rec = records();
   const total = c.times.length * level().nCells;
-  out.textContent = `above ${fmt(cut)}${c.unit ? ' ' + c.unit : ''} · ` +
+  out.textContent = `above ${fmt(cut, c.domain)}${c.unit ? ' ' + c.unit : ''} · ` +
                     `${rec.cell.length.toLocaleString()} of ${total.toLocaleString()} drawn`;
 }
 
@@ -732,7 +777,8 @@ function syncLegend() {
     const code = 1 + Math.round(frac * (QUANT - 1));
     const hex = '#' + [0, 1, 2].map(k => l[code * 3 + k].toString(16).padStart(2, '0')).join('');
     rows.push(`<div class="row"><span class="sw" style="background:${hex}"></span>` +
-              `<span class="lbl">${fmt(decode(code, c.domain))} ${c.unit || ''}</span></div>`);
+              `<span class="lbl">${fmt(decode(code, c.domain), c.domain)} ` +
+              `${c.unit || ''}</span></div>`);
   }
   box.innerHTML = `<h2>${c.name}</h2>` + rows.join('');
 }
@@ -743,24 +789,50 @@ function syncAll() {
 
 (function wire() {
   if (!CUBES.length) { draw(); return; }
+  // A pinned feature is a question the reader asked - "what is happening
+  // here" - and most controls do not invalidate it. Dropping it on every
+  // change made the readout feel like it was fighting the panel, so it is
+  // dropped only where the identifier it holds genuinely stops meaning
+  // anything, and checked for range where it survives.
+  function keepPin() {
+    if (!S.pinned) return;
+    const c = cube();
+    const n = S.pinned.kind === 'hex' ? level().nCells
+            : S.pinned.kind === 'pt' ? (c.network ? c.network.nPoints : 0)
+            : (c.network ? c.network.nSegments : 0);
+    if (S.pinned.element >= n) { S.pinned = null; return; }
+    S.pinned.label = labelFor(S.pinned.kind, S.pinned.element);
+  }
+
   const model = document.getElementById('model');
   if (model) model.addEventListener('change', () => {
     S.model = Number(model.value);
     S.level = Math.min(S.level, cube().levels.length - 1);
     S.t = Math.min(S.t, nTimes() - 1);
-    S.pinned = null;
+    // The models here share a grid and a network, so the same cell or span
+    // under a different model is exactly the comparison worth keeping.
+    keepPin();
     if (!cube().network && S.geometry !== 'hex') setGeometry('hex');
     syncAll();
   });
   const lvl = document.getElementById('level');
   if (lvl) lvl.addEventListener('change', () => {
-    S.level = Number(lvl.value); S.pinned = null; syncAll();
+    S.level = Number(lvl.value);
+    // A hex index is resolution-specific: cell 400 at r9 and cell 400 at r8
+    // are unrelated, and silently renaming one to the other would be a lie
+    // about which feature is being described. Structures and spans are not
+    // indexed by the grid and survive.
+    if (S.pinned && S.pinned.kind === 'hex') S.pinned = null;
+    keepPin();
+    syncAll();
   });
   const ramp = document.getElementById('ramp');
   if (ramp) ramp.addEventListener('change', () => { S.ramp = ramp.value; syncLegend(); draw(); });
 
   function setGeometry(g) {
-    S.geometry = g; S.pinned = null;
+    S.geometry = g;
+    const shows = k => (k === 'hex' ? g !== 'network' : g !== 'hex');
+    if (S.pinned && !shows(S.pinned.kind)) S.pinned = null;
     document.querySelectorAll('#geometry button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.geometry === g)));
     syncAll();
@@ -799,8 +871,9 @@ function syncAll() {
   const thr = document.getElementById('threshold');
   if (thr) thr.addEventListener('input', () => {
     S.threshold = Number(thr.value) / 1000;
-    S.pinned = null;
-    syncThreshold(); draw();
+    // The readout counts steps above the floor, so moving the floor without
+    // redrawing it leaves a number on screen that is simply wrong.
+    syncThreshold(); draw(); renderReadout();
   });
   document.addEventListener('keydown', e => {
     if (e.key === ' ') { e.preventDefault(); setPlaying(!S.playing); }
@@ -1180,6 +1253,7 @@ def render(
         _TEMPLATE.replace("__TITLE__", title)
         .replace("__SUBTITLE__", subtitle_html)
         .replace("__DECK__", DECK_VERSION)
+        .replace("__H3__", H3_VERSION)
         .replace("__MAPLIBRE__", MAPLIBRE_VERSION)
         .replace("__SURFACE__", SURFACE[mode])
         .replace("__INK__", INK[mode])

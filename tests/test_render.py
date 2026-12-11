@@ -207,3 +207,34 @@ def test_scale_without_values_is_an_error_not_a_silent_flat_map():
     layer = plat.PointLayer(name="Risk", frame=frame, scale=plat.sequential((0.0, 1.0)))
     with pytest.raises(ValueError, match="needs values"):
         layer.colors()
+
+
+def test_every_external_the_layers_need_is_loaded_by_the_page():
+    """A payload test cannot see an empty canvas, so test the dependencies.
+
+    deck.gl's standalone bundle externalizes h3-js rather than containing
+    it. Without the script tag, ``H3HexagonLayer`` fails to initialize and
+    draws nothing - while still reporting itself visible, with the right
+    feature count, and with correct colors in the payload. Every test in
+    this file passed against a blank map for as long as that was true.
+
+    The assertion is structural rather than visual because the renderer
+    cannot open a browser from here: if the template is able to construct a
+    layer, the document has to load what that layer needs.
+    """
+    from plat.renderers import deck
+
+    html = plat.Map(title="T").add(hex_layer(2)).to_html()
+    assert "H3HexagonLayer" in deck._TEMPLATE, "the template no longer emits H3 hexagons"
+    assert "h3-js" in html, "H3HexagonLayer is emitted but h3-js is never loaded"
+    # The loader has to come before the bundle that reads the global.
+    assert html.index("h3-js") < html.index("deck.gl@"), "h3-js must load before deck.gl"
+
+
+def test_the_page_loads_nothing_from_an_unexpected_host():
+    """Three CDNs, named. A fourth appearing is worth noticing."""
+    import re
+
+    html = plat.Map(title="T").add(hex_layer(2)).to_html()
+    hosts = set(re.findall(r"https://([a-z0-9.\-]+)/", html))
+    assert hosts <= {"unpkg.com", "basemaps.cartocdn.com", "fonts.gstatic.com"}, hosts
