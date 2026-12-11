@@ -95,7 +95,14 @@ const SPEC = __SPEC__;
 
 // Base64 -> typed array. The whole point of the wire format: one allocation
 // per attribute instead of one object per feature.
-const DTYPES = {uint8: Uint8Array, int32: Int32Array, float32: Float32Array};
+// Every dtype the Python side can emit. A missing entry does not degrade,
+// it throws on the first unpack and the canvas never appears, so
+// test_dtypes_the_python_side_emits_are_all_known pins this to encode().
+const DTYPES = {
+  uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array,
+  int16: Int16Array, int32: Int32Array,
+  float32: Float32Array, float64: Float64Array,
+};
 function unpack(payload) {
   const bin = atob(payload.b64);
   const bytes = new Uint8Array(bin.length);
@@ -286,9 +293,15 @@ def _view_state(
         return {"longitude": -98.0, "latitude": 39.5, "zoom": 3.2, "pitch": pitch, "bearing": 0}
     west, south, east, north = bounds
     span = max(east - west, north - south, 1e-4)
-    # Empirical fit to the Web Mercator zoom ladder, biased one notch out so
+    # Web Mercator doubles scale per zoom level, so fitting a span is
+    # logarithmic in it. The previous linear fit was tuned around
+    # state-sized extents and saturated badly below them: a 0.2 degree
+    # region came out at zoom 8, which frames a distribution circuit as a
+    # smudge somewhere near a city name. One level is held back as margin so
     # the outermost features are never clipped by the viewport edge.
-    zoom = max(1.0, min(14.0, 8.6 - 1.45 * (span / 0.5)))
+    import math
+
+    zoom = max(1.0, min(15.0, math.log2(360.0 / span) - 1.0))
     return {
         "longitude": (west + east) / 2,
         "latitude": (south + north) / 2,

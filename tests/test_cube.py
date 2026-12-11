@@ -103,3 +103,35 @@ def test_the_rendered_page_carries_a_scrubber_and_a_tilted_camera(tmp_path):
     pitch = float(re.search(r'"pitch":([\d.]+)', html).group(1))
     assert pitch > 30.0
     assert not re.findall(r"__[A-Z_]+__", html), "template tokens left unsubstituted"
+
+
+def test_dtypes_the_python_side_emits_are_all_known_to_the_renderer():
+    """A dtype the JS map is missing does not degrade, it blanks the map.
+
+    ``unpack`` does ``new DTYPES[payload.dtype](...)``, so an unknown name
+    throws on the first layer and no canvas is ever created. This caught the
+    cube shipping ``uint16`` and ``uint32`` against a map that knew only
+    ``uint8``, ``int32`` and ``float32``.
+    """
+    import re
+
+    from plat.renderers import deck
+
+    known = set(re.findall(r"(\w+):\s*\w+Array", deck._TEMPLATE))
+    emitted = set()
+    for layer in (
+        CubeLayer(name="c", frame=cube(n_times=3), threshold=-1.0),
+        plat.HexLayer(
+            name="h",
+            frame=plat.HexFrame(
+                np.array(sorted(h3.grid_disk(h3.latlng_to_cell(41.8, -71.4, 8), 1)), dtype=object),
+                np.arange(7, dtype=float),
+            ),
+        ),
+    ):
+        spec = deck._layer_spec(layer)
+        for value in spec.values():
+            if isinstance(value, dict) and "dtype" in value:
+                emitted.add(value["dtype"])
+    assert emitted, "no encoded arrays found - the walk is wrong, not the map"
+    assert emitted <= known, f"renderer cannot decode {sorted(emitted - known)}"

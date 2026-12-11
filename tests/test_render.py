@@ -124,13 +124,37 @@ def test_folium_warns_above_its_practical_feature_limit():
 
 
 @pytest.mark.skipif("folium" not in available(), reason="folium not installed")
-def test_fallback_page_is_far_heavier_than_the_gpu_page():
-    layer = hex_layer(5)
-    gpu = plat.Map(title="T", renderer="deck").add(layer).to_html()
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)
-        leaflet = plat.Map(title="T", renderer="folium").add(layer).to_html()
-    assert len(leaflet) > 8 * len(gpu)
+def test_fallback_costs_far_more_per_feature_than_the_gpu_page():
+    """Compare the marginal byte cost of a cell, not total page size.
+
+    Both renderers carry fixed boilerplate, and on a handful of cells that
+    boilerplate is most of the page - so a ratio of totals measures the
+    template rather than the claim, and drifts whenever either template
+    gains a feature. Measuring at two sizes cancels the constant and leaves
+    the number this library actually argues about: Leaflet serialises a
+    polygon per cell, the GPU path sends an id and a colour.
+    """
+
+    def page_bytes(renderer, k):
+        """Bytes, and the cell count that produced them. ``k`` is a ring
+        radius, so the cell count is 1 + 3k(k+1) rather than k."""
+        layer = hex_layer(k)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            html = plat.Map(title="T", renderer=renderer).add(layer).to_html()
+        return len(html), len(layer.frame)
+
+    small_k, large_k = 2, 9
+    gpu_small, n_small = page_bytes("deck", small_k)
+    gpu_large, n_large = page_bytes("deck", large_k)
+    leaflet_small, _ = page_bytes("folium", small_k)
+    leaflet_large, _ = page_bytes("folium", large_k)
+    gpu_per_cell = (gpu_large - gpu_small) / (n_large - n_small)
+    leaflet_per_cell = (leaflet_large - leaflet_small) / (n_large - n_small)
+    assert gpu_per_cell < 40, f"GPU path should be tens of bytes a cell, got {gpu_per_cell:.0f}"
+    assert leaflet_per_cell > 8 * gpu_per_cell, (
+        f"{leaflet_per_cell:.0f} against {gpu_per_cell:.0f} bytes a cell"
+    )
 
 
 def test_summary_reports_what_was_drawn():
