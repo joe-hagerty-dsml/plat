@@ -320,7 +320,12 @@ function hexLayers(rec, range, faded, idSuffix) {
     },
     getFillColor: (_, {index}) => colorOf(rec.code[from + index], faded),
     filled: true, extruded: false, wireframe: false, _full3d: true,
-    pickable: !faded,
+    // The dimmed stack picks too. A reader watching the animation sees a
+    // hot cell and clicks it; requiring them to hit the one bright slice
+    // would make the history unreachable for every step but the current
+    // one. The focused slice is drawn after the context, so where the two
+    // overlap the brighter one still wins the pick.
+    pickable: true,
     updateTriggers: {getFillColor: [S.ramp, faded, cube().id, S.level]},
   })];
 }
@@ -342,7 +347,12 @@ function pointLayers(rec, range, faded, idSuffix) {
     getRadius: SPEC.pointRadius,
     radiusMinPixels: faded ? 1.2 : 2.4, radiusMaxPixels: 22,
     stroked: false, billboard: true,
-    pickable: !faded,
+    // The dimmed stack picks too. A reader watching the animation sees a
+    // hot cell and clicks it; requiring them to hit the one bright slice
+    // would make the history unreachable for every step but the current
+    // one. The focused slice is drawn after the context, so where the two
+    // overlap the brighter one still wins the pick.
+    pickable: true,
     updateTriggers: {getFillColor: [S.ramp, faded, cube().id], getPosition: [cube().id]},
   })];
 }
@@ -363,7 +373,12 @@ function pathLayers(rec, range, faded, idSuffix) {
     getWidth: SPEC.spanWidth,
     widthMinPixels: faded ? 1 : 2.2, widthMaxPixels: 14,
     capRounded: true, jointRounded: true,
-    pickable: !faded,
+    // The dimmed stack picks too. A reader watching the animation sees a
+    // hot cell and clicks it; requiring them to hit the one bright slice
+    // would make the history unreachable for every step but the current
+    // one. The focused slice is drawn after the context, so where the two
+    // overlap the brighter one still wins the pick.
+    pickable: true,
     updateTriggers: {getColor: [S.ramp, faded, cube().id], getPath: [cube().id]},
   })];
 }
