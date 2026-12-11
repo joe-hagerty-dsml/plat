@@ -716,6 +716,8 @@ function tick() {
 }
 function setPlaying(on) {
   S.playing = on;
+  const stackBtn = document.getElementById('stack');
+  if (stackBtn) stackBtn.setAttribute('aria-pressed', String(!(S.isolated || on)));
   const btn = document.getElementById('play');
   if (btn) {
     btn.textContent = on ? '\u23f8' : '\u25b6';
@@ -729,7 +731,13 @@ function setPlaying(on) {
 function syncTime() {
   const slider = document.getElementById('time');
   const label = document.getElementById('step');
-  if (slider) slider.value = String(S.t);
+  if (slider) {
+    // Models are not required to share a time axis, and a slider whose
+    // range belongs to whichever cube happened to be first would silently
+    // cap or overrun every other one.
+    slider.max = String(nTimes() - 1);
+    slider.value = String(S.t);
+  }
   if (label) {
     label.textContent = (S.isolated || S.playing)
       ? cube().times[S.t]
@@ -860,7 +868,9 @@ function syncAll() {
   });
   function syncStack() {
     const b = document.getElementById('stack');
-    if (b) b.setAttribute('aria-pressed', String(!S.isolated));
+    // Playback shows one step whether or not the stack flag is set, so the
+    // control reports what is on screen rather than what the flag says.
+    if (b) b.setAttribute('aria-pressed', String(!(S.isolated || S.playing)));
   }
   const stack = document.getElementById('stack');
   if (stack) stack.addEventListener('click', () => {
