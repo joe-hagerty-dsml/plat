@@ -53,10 +53,19 @@ def test_deck_page_embeds_decodable_colors():
 
 
 def test_deck_page_carries_no_per_feature_dom_nodes():
-    """The point of the GPU path: page weight must not scale with the DOM."""
+    """The point of the GPU path: page weight must not scale with the DOM.
+
+    Counted as a difference between a small layer and a large one rather
+    than against zero. The viewer's own markup contains a fixed handful of
+    tags - the readout draws its sparkline with one - and a constant is not
+    what this is guarding against. What matters is that adding features adds
+    none, which an absolute count cannot distinguish from an author adding
+    a chart.
+    """
     small = plat.Map(title="T").add(hex_layer(1)).to_html()
     large = plat.Map(title="T").add(hex_layer(6)).to_html()
-    assert small.count("<path") == 0 and large.count("<path") == 0
+    assert large.count("<path") == small.count("<path")
+    assert large.count("<polygon") == small.count("<polygon")
     assert large.count("L.polygon") == 0
 
 
@@ -132,7 +141,7 @@ def test_fallback_costs_far_more_per_feature_than_the_gpu_page():
     template rather than the claim, and drifts whenever either template
     gains a feature. Measuring at two sizes cancels the constant and leaves
     the number this library actually argues about: Leaflet serialises a
-    polygon per cell, the GPU path sends an id and a colour.
+    polygon per cell, the GPU path sends an id and a color.
     """
 
     def page_bytes(renderer, k):

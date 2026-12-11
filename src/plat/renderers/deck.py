@@ -19,8 +19,16 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from plat.data import QUANTIZE_LEVELS
 from plat.layers import CubeLayer, HexLayer, Layer, Legend, PathLayer, PointLayer
-from plat.palette import CATEGORICAL, INK, INK_MUTED, SURFACE, hex_to_rgba
+from plat.palette import CATEGORICAL, INK, INK_MUTED, SURFACE, hex_to_rgba, ramps
+
+# Offered in this order; the first is the default. Resolved per surface at
+# render time, so a page's ramps are the library's ramps rather than a copy.
+_RAMP_NAMES = ("sequential", "viridis", "heat", "diverging")
+
+# Assumed width of the window a static page will open in. See _view_state.
+VIEWPORT_PX = 1100.0
 
 DECK_VERSION = "9.0.33"
 MAPLIBRE_VERSION = "4.7.1"
@@ -53,32 +61,72 @@ _TEMPLATE = """<!doctype html>
     "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     box-shadow: 0 2px 10px rgba(0,0,0,.08);
   }
-  #title { top: 14px; left: 14px; max-width: 24rem; }
+  #title { top: 14px; left: 14px; max-width: 23rem; }
   #title h1 { margin: 0; font-size: 15px; letter-spacing: -.01em; }
   #title p { margin: 5px 0 0; font-size: 12px; color: __MUTED__; }
   #legend { bottom: 18px; left: 14px; }
-  #scrubber { bottom: 18px; right: 14px; min-width: 268px; }
-  #scrubber h2 { margin: 0 0 7px; font-size: 12px; letter-spacing: .04em; }
-  #scrubber .step { display: block; font-variant-numeric: tabular-nums;
-                    color: __MUTED__; margin: 0 0 8px; font-size: 12px; }
-  #scrubber input[type=range] { width: 100%; accent-color: __ACCENT__; }
-  #scrubber select { width: 100%; margin: 0 0 9px; font: inherit; font-size: 12px;
-                     background: __SURFACE__; color: __INK__; border: 1px solid __GRID__;
-                     border-radius: 5px; padding: 4px 6px; }
-  #scrubber button { margin-top: 8px; font: inherit; font-size: 11px; cursor: pointer;
-                     background: transparent; color: __MUTED__; border: 1px solid __MUTED__;
-                     border-radius: 5px; padding: 3px 9px; }
-  #scrubber button:hover { color: __INK__; border-color: __INK__; }
   #legend .row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
   #legend .sw { width: 15px; height: 15px; border-radius: 3px; }
   #legend .lbl { font-variant-numeric: tabular-nums; color: __MUTED__; }
-  #legend h2 { margin: 0 0 4px; font-size: 12px; letter-spacing: .04em;
+  #legend h2, #controls h2 { margin: 0 0 6px; font-size: 11px; letter-spacing: .05em;
                text-transform: uppercase; color: __MUTED__; font-weight: 600; }
+
+  #controls { top: 14px; right: 14px; width: 270px; overflow-y: auto;
+              max-height: calc(100% - 28px); }
+  /* With a feature pinned the two right-hand panels share the edge, so the
+     controls give up the space rather than sliding underneath. */
+  body.pinned #controls { max-height: calc(58% - 28px); }
+  #controls .grp { margin: 0 0 11px; }
+  #controls .grp:last-child { margin-bottom: 0; }
+  #controls label { display: block; font-size: 11px; letter-spacing: .05em;
+                    text-transform: uppercase; color: __MUTED__; font-weight: 600;
+                    margin: 0 0 4px; }
+  #controls select, #controls input[type=range] { width: 100%; }
+  #controls select { font: inherit; font-size: 12px; background: __SURFACE__;
+                     color: __INK__; border: 1px solid __GRID__; border-radius: 5px;
+                     padding: 4px 6px; }
+  #controls input[type=range] { accent-color: __ACCENT__; margin: 2px 0 0; }
+  .seg { display: flex; gap: 0; border: 1px solid __GRID__; border-radius: 6px;
+         overflow: hidden; }
+  .seg button { flex: 1 1 0; font: inherit; font-size: 11px; cursor: pointer;
+                background: transparent; color: __MUTED__; border: 0;
+                border-right: 1px solid __GRID__; padding: 5px 0; }
+  .seg button:last-child { border-right: 0; }
+  .seg button[aria-pressed="true"] { background: __ACCENT__; color: #fff; }
+  .seg button:hover:not([aria-pressed="true"]) { color: __INK__; }
+  .transport { display: flex; align-items: center; gap: 8px; }
+  .transport button { font: inherit; font-size: 13px; cursor: pointer; width: 34px;
+                      height: 28px; background: transparent; color: __INK__;
+                      border: 1px solid __GRID__; border-radius: 6px; }
+  .transport button:hover { border-color: __ACCENT__; }
+  .transport .step { flex: 1; font-variant-numeric: tabular-nums; color: __MUTED__;
+                     font-size: 12px; text-align: right; }
+  #controls .hint { margin: 5px 0 0; font-size: 11px; color: __MUTED__; line-height: 1.35; }
+
+  #readout { bottom: 18px; right: 14px; width: 272px; display: none;
+             max-height: calc(100% - 28px); overflow-y: auto; }
+  #readout.on { display: block; }
+  #readout h2 { margin: 0 0 2px; font-size: 13px; }
+  #readout .sub { font-size: 11px; color: __MUTED__; margin: 0 0 8px; }
+  #readout .now { font-variant-numeric: tabular-nums; font-size: 19px; margin: 0 0 1px; }
+  #readout .stats { font-size: 11px; color: __MUTED__; font-variant-numeric: tabular-nums;
+                    margin: 0 0 7px; }
+  #readout svg { display: block; width: 100%; height: 56px; }
+  #readout .close { position: absolute; top: 8px; right: 10px; cursor: pointer;
+                    background: none; border: 0; color: __MUTED__; font-size: 15px;
+                    line-height: 1; padding: 2px 4px; }
+  #readout .close:hover { color: __INK__; }
   .deck-tooltip {
     font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
     background: __SURFACE__ !important; color: __INK__ !important;
     border: 1px solid __GRID__ !important; border-radius: 8px !important;
     padding: 7px 9px !important;
+  }
+  @media (max-width: 720px) {
+    #controls { width: auto; left: 14px; right: 14px; top: auto; bottom: 14px; }
+    #readout { left: 14px; right: 14px; width: auto; bottom: 14px; }
+    #title { max-width: none; right: 14px; }
+    #legend { display: none; }
   }
 </style>
 </head>
@@ -89,9 +137,11 @@ _TEMPLATE = """<!doctype html>
   __SUBTITLE__
 </div>
 __LEGEND_HTML__
-__SCRUBBER_HTML__
+__CONTROLS_HTML__
+__READOUT_HTML__
 <script>
 const SPEC = __SPEC__;
+const RAMPS = __RAMPS__;
 
 // Base64 -> typed array. The whole point of the wire format: one allocation
 // per attribute instead of one object per feature.
@@ -110,49 +160,249 @@ function unpack(payload) {
   return new DTYPES[payload.dtype](bytes.buffer);
 }
 
-function buildLayer(spec) {
-  const {H3HexagonLayer, ScatterplotLayer, PathLayer, SolidPolygonLayer} = deck;
-  if (spec.kind === 'cube') {
-    // One flat polygon per occupied (time, cell). The ring geometry is sent
-    // once for the whole cube and looked up by index here, so a slice costs
-    // an index, an altitude and a colour rather than seven coordinate pairs.
-    const rings = unpack(spec.rings);
-    const cell = unpack(spec.cell);
-    const step = unpack(spec.time);
-    const alt = unpack(spec.altitude);
-    const colors = unpack(spec.colors);
-    const stride = spec.ringLength * 2;
-    const lo = window.__platTimeLo === undefined ? 0 : window.__platTimeLo;
-    const hi = window.__platTimeHi === undefined ? spec.times.length - 1 : window.__platTimeHi;
-    return new SolidPolygonLayer({
-      id: spec.id,
-      data: {length: cell.length},
-      getPolygon: (_, {index}) => {
-        const base = cell[index] * stride;
-        const z = alt[index];
-        const ring = [];
-        for (let v = 0; v < spec.ringLength; v++) {
-          ring.push([rings[base + v * 2], rings[base + v * 2 + 1], z]);
-        }
-        return ring;
-      },
-      getFillColor: (_, {index}) => {
-        const t = step[index];
-        const faded = (t < lo || t > hi) ? spec.fade : 1.0;
-        return [
-          colors[index * 4], colors[index * 4 + 1], colors[index * 4 + 2],
-          Math.round(colors[index * 4 + 3] * faded),
-        ];
-      },
-      extruded: false,
-      filled: true,
-      wireframe: false,
-      pickable: spec.pickable,
-      visible: spec.visible && (!window.__platCube || window.__platCube === spec.id),
-      _full3d: true,
-      updateTriggers: {getFillColor: [spec.id, lo, hi]},
-    });
+// ---------------------------------------------------------------- color
+// A 256-entry lookup built once per ramp. Values arrive quantized to one
+// byte, so the ramp can be evaluated by index rather than by interpolating
+// per feature per frame - which is what makes recoloring a whole volume
+// free enough to put on a dropdown.
+const LUT = {};
+function lutFor(name) {
+  if (LUT[name]) return LUT[name];
+  const stops = RAMPS[name].map(h => [
+    parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16),
+  ]);
+  const out = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const t = i <= 1 ? 0 : (i - 1) / (QUANT - 1);
+    const pos = t * (stops.length - 1);
+    const k = Math.min(Math.floor(pos), stops.length - 2);
+    const f = pos - k;
+    for (let c = 0; c < 3; c++) {
+      out[i * 3 + c] = Math.round(stops[k][c] * (1 - f) + stops[k + 1][c] * f);
+    }
   }
+  LUT[name] = out;
+  return out;
+}
+const QUANT = SPEC.quantLevels;
+
+function decode(code, domain) {
+  return domain[0] + (code - 1) / (QUANT - 1) * (domain[1] - domain[0]);
+}
+function fmt(v) {
+  if (!isFinite(v)) return '--';
+  const a = Math.abs(v);
+  if (a >= 1000 || (a < 0.01 && a > 0)) return v.toExponential(2);
+  return v.toFixed(a >= 100 ? 1 : a >= 1 ? 2 : 3);
+}
+
+// ---------------------------------------------------------------- state
+const CUBES = SPEC.layers.filter(s => s.kind === 'cube');
+const STATIC = SPEC.layers.filter(s => s.kind !== 'cube');
+const S = {
+  model: 0,
+  // Levels ship coarsest first and the last is the one the model actually
+  // ran at, which is where the view opens. Coarsening is an answer to a
+  // question the reader has not asked yet.
+  level: CUBES.length ? CUBES[0].levels.length - 1 : 0,
+  geometry: 'hex',
+  ramp: SPEC.defaultRamp,
+  t: 0,
+  isolated: false,
+  playing: false,
+  fps: 4,
+  threshold: CUBES.length ? CUBES[0].threshold : 0,
+  pinned: null,
+};
+function cube() { return CUBES[S.model]; }
+function level() {
+  // A level carries its values; its geometry lives once in SPEC.grids and
+  // is shared by every model drawn on the same cells.
+  const lv = cube().levels[S.level];
+  return lv.grid ? Object.assign({}, SPEC.grids[lv.grid], lv) : lv;
+}
+function nTimes() { return cube().times.length; }
+
+// Threshold arrives as a fraction of the domain and has to become a byte to
+// compare against the codes. Below this the feature is not drawn at all -
+// the control exists because that decision changes what the map claims
+// exists, and a reader should be able to move it rather than trust it.
+function thresholdCode() {
+  return 1 + Math.round(S.threshold * (QUANT - 1));
+}
+
+// --------------------------------------------------- occupancy, per level
+// Dense codes in, draw records out. Rebuilt when the model, the level or the
+// threshold changes - never per animation frame, which is why playback stays
+// smooth on a volume the size of a county.
+const RECORD_CACHE = {};
+function records() {
+  const lv = level();
+  const key = `${cube().id}/${lv.resolution}/${thresholdCode()}`;
+  if (RECORD_CACHE[key]) return RECORD_CACHE[key];
+  const raw = cube().levels[S.level];
+  const codes = raw.codesArray || (raw.codesArray = unpack(raw.codes));
+  const n = lv.nCells, T = cube().times.length, cut = thresholdCode();
+  const cellIdx = [], timeIdx = [], code = [];
+  const offsets = new Int32Array(T + 1);
+  for (let t = 0; t < T; t++) {
+    offsets[t] = cellIdx.length;
+    const base = t * n;
+    for (let c = 0; c < n; c++) {
+      const v = codes[base + c];
+      if (v >= cut) { cellIdx.push(c); timeIdx.push(t); code.push(v); }
+    }
+  }
+  offsets[T] = cellIdx.length;
+  const rec = {
+    cell: Uint32Array.from(cellIdx), time: Uint16Array.from(timeIdx),
+    code: Uint8Array.from(code), offsets,
+  };
+  RECORD_CACHE[key] = rec;
+  return rec;
+}
+
+function netRecords(which) {
+  const net = cube().network;
+  if (!net) return null;
+  const key = `${cube().id}/${which}/${thresholdCode()}`;
+  if (RECORD_CACHE[key]) return RECORD_CACHE[key];
+  const payload = which === 'point' ? net.pointCodes : net.segmentCodes;
+  const arr = payload.array || (payload.array = unpack(payload));
+  const n = which === 'point' ? net.nPoints : net.nSegments;
+  const T = cube().times.length, cut = thresholdCode();
+  const idx = [], time = [], code = [];
+  const offsets = new Int32Array(T + 1);
+  for (let t = 0; t < T; t++) {
+    offsets[t] = idx.length;
+    for (let i = 0; i < n; i++) {
+      const v = arr[t * n + i];
+      if (v >= cut) { idx.push(i); time.push(t); code.push(v); }
+    }
+  }
+  offsets[T] = idx.length;
+  const rec = {
+    cell: Uint32Array.from(idx), time: Uint16Array.from(time),
+    code: Uint8Array.from(code), offsets,
+  };
+  RECORD_CACHE[key] = rec;
+  return rec;
+}
+
+// ---------------------------------------------------------------- layers
+function altitude(t) { return cube().baseAltitude + t * cube().sliceHeight; }
+
+function colorOf(code, faded) {
+  const l = lutFor(S.ramp);
+  const a = Math.round(cube().alpha * (faded ? SPEC.fade : 1));
+  return [l[code * 3], l[code * 3 + 1], l[code * 3 + 2], a];
+}
+
+function hexLayers(rec, range, faded, idSuffix) {
+  const lv = level();
+  const grid = SPEC.grids[cube().levels[S.level].grid];
+  const rings = grid.ringsArray || (grid.ringsArray = unpack(grid.rings));
+  const stride = grid.ringLength * 2;
+  const [from, to] = range;
+  if (to <= from) return [];
+  return [new deck.SolidPolygonLayer({
+    id: `${cube().id}-hex-${idSuffix}`,
+    data: {length: to - from},
+    getPolygon: (_, {index}) => {
+      const i = from + index;
+      const base = rec.cell[i] * stride;
+      const z = altitude(rec.time[i]);
+      const ring = [];
+      for (let v = 0; v < lv.ringLength; v++) {
+        ring.push([rings[base + v * 2], rings[base + v * 2 + 1], z]);
+      }
+      return ring;
+    },
+    getFillColor: (_, {index}) => colorOf(rec.code[from + index], faded),
+    filled: true, extruded: false, wireframe: false, _full3d: true,
+    pickable: !faded,
+    updateTriggers: {getFillColor: [S.ramp, faded, cube().id, S.level]},
+  })];
+}
+
+function pointLayers(rec, range, faded, idSuffix) {
+  const net = cube().network;
+  const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
+  const lat = net.latArray || (net.latArray = unpack(net.pointLat));
+  const [from, to] = range;
+  if (to <= from) return [];
+  return [new deck.ScatterplotLayer({
+    id: `${cube().id}-pt-${idSuffix}`,
+    data: {length: to - from},
+    getPosition: (_, {index}) => {
+      const i = from + index;
+      return [lon[rec.cell[i]], lat[rec.cell[i]], altitude(rec.time[i])];
+    },
+    getFillColor: (_, {index}) => colorOf(rec.code[from + index], faded),
+    getRadius: SPEC.pointRadius,
+    radiusMinPixels: faded ? 1.2 : 2.4, radiusMaxPixels: 22,
+    stroked: false, billboard: true,
+    pickable: !faded,
+    updateTriggers: {getFillColor: [S.ramp, faded, cube().id], getPosition: [cube().id]},
+  })];
+}
+
+function pathLayers(rec, range, faded, idSuffix) {
+  const net = cube().network;
+  const [from, to] = range;
+  if (to <= from) return [];
+  return [new deck.PathLayer({
+    id: `${cube().id}-sp-${idSuffix}`,
+    data: {length: to - from},
+    getPath: (_, {index}) => {
+      const i = from + index;
+      const z = altitude(rec.time[i]);
+      return net.segments[rec.cell[i]].map(p => [p[0], p[1], z]);
+    },
+    getColor: (_, {index}) => colorOf(rec.code[from + index], faded),
+    getWidth: SPEC.spanWidth,
+    widthMinPixels: faded ? 1 : 2.2, widthMaxPixels: 14,
+    capRounded: true, jointRounded: true,
+    pickable: !faded,
+    updateTriggers: {getColor: [S.ramp, faded, cube().id], getPath: [cube().id]},
+  })];
+}
+
+// The volume is drawn twice: once as the whole stack, dimmed, and once as
+// the step in focus. The split is what keeps playback cheap - the dimmed
+// stack is rebuilt only when the data behind it changes, and each frame
+// touches the one slice instead of all of them.
+function buildCubeLayers() {
+  if (!CUBES.length) return [];
+  const T = nTimes();
+  const out = [];
+  const wants = {
+    hex: S.geometry === 'hex' || S.geometry === 'both',
+    net: (S.geometry === 'network' || S.geometry === 'both') && !!cube().network,
+  };
+  const focus = S.isolated || S.playing;
+  const full = [0, 0];
+  const kinds = [];
+  if (wants.hex) kinds.push(['hex', records(), hexLayers]);
+  if (wants.net) {
+    kinds.push(['pt', netRecords('point'), pointLayers]);
+    kinds.push(['sp', netRecords('segment'), pathLayers]);
+  }
+  for (const [, rec, make] of kinds) {
+    if (!rec) continue;
+    if (focus) {
+      out.push(...make(rec, [0, rec.cell.length], true, 'ctx'));
+      out.push(...make(rec, [rec.offsets[S.t], rec.offsets[S.t + 1]], false, 'now'));
+    } else {
+      out.push(...make(rec, [0, rec.cell.length], false, 'all'));
+      full[1] = rec.cell.length;
+    }
+  }
+  return out;
+}
+
+function buildStatic(spec) {
+  const {H3HexagonLayer, ScatterplotLayer, PathLayer} = deck;
   if (spec.kind === 'hex') {
     const colors = unpack(spec.colors);
     const values = unpack(spec.values);
@@ -217,63 +467,336 @@ function buildLayer(spec) {
   throw new Error('unknown layer kind: ' + spec.kind);
 }
 
-let layers = SPEC.layers.map(buildLayer);
+// The view state Python computed is an estimate made without knowing the
+// window it would open in. deck.gl's own viewport math does know, so the
+// frame is recomputed here against the real canvas and the estimate is only
+// a fallback for the case where that fails.
+function fitView() {
+  const base = Object.assign({}, SPEC.view);
+  if (!SPEC.bounds || !deck.WebMercatorViewport) return base;
+  const el = document.getElementById('map');
+  const width = el.clientWidth || window.innerWidth;
+  const height = el.clientHeight || window.innerHeight;
+  if (!width || !height) return base;
+  try {
+    const [w, s, e, n] = SPEC.bounds;
+    // Room for the lean, taken symmetrically so the footprint stays centered.
+    const pad = SPEC.lean || 0;
+    const fitted = new deck.WebMercatorViewport({width, height}).fitBounds(
+      [[w - pad / 2, s - pad / 2], [e + pad / 2, n + pad / 2]],
+      {padding: Math.min(60, Math.floor(Math.min(width, height) * 0.08))}
+    );
+    return Object.assign(base, {
+      longitude: fitted.longitude, latitude: fitted.latitude,
+      zoom: Math.min(fitted.zoom, 15),
+    });
+  } catch (err) {
+    return base;
+  }
+}
 
 const DECK = new deck.DeckGL({
   container: 'map',
   mapStyle: SPEC.basemap,
-  initialViewState: SPEC.view,
+  initialViewState: fitView(),
   controller: true,
-  layers,
+  layers: [],
+  onClick: info => { onPick(info); },
   getTooltip: ({layer, index}) => {
     if (index < 0 || !layer) return null;
     const spec = SPEC.layers.find(s => s.id === layer.id);
-    if (!spec || !spec.values) return null;
-    const v = unpack(spec.values)[index];
-    return {html: `<b>${spec.name}</b><br/>${v.toFixed(3)} ${spec.unit || ''}`};
+    if (spec && spec.values) {
+      const v = unpack(spec.values)[index];
+      return {html: `<b>${spec.name}</b><br/>${v.toFixed(3)} ${spec.unit || ''}`};
+    }
+    const hit = resolve(layer.id, index);
+    if (!hit) return null;
+    return {html: `<b>${hit.label}</b><br/>${fmt(hit.value)} ${cube().unit || ''}` +
+                  `<br/><span style="opacity:.65">click for its history</span>`};
   },
 });
 
-// Time scrubber. A cube shows every step at once; the scrubber is how you
-// isolate one without losing the stack it sits in - steps outside the window
-// fade rather than vanish, so the slice keeps its context.
-(function () {
-  const cubes = SPEC.layers.filter(s => s.kind === 'cube');
-  const cube = cubes[0];
-  const panel = document.getElementById('scrubber');
-  if (!cube || !panel) return;
-  const pick = document.getElementById('cube-pick');
-  // Only one volume is shown at a time; several share the same altitudes
-  // and would occlude one another into mud.
-  window.__platCube = pick ? pick.value : cube.id;
-  const n = cube.times.length;
-  const slider = panel.querySelector('input');
-  const label = panel.querySelector('.step');
-  const allBtn = panel.querySelector('button');
-  slider.max = String(n - 1);
-  let isolated = false;
+function draw() {
+  DECK.setProps({layers: [...STATIC.map(buildStatic), ...buildCubeLayers()]});
+}
 
-  function apply() {
-    const t = Number(slider.value);
-    window.__platTimeLo = isolated ? t : 0;
-    window.__platTimeHi = isolated ? t : n - 1;
-    label.textContent = cube.times[t] + (isolated ? '' : '  ·  all ' + n + ' steps');
-    DECK.setProps({layers: SPEC.layers.map(buildLayer)});
+// --------------------------------------------------------------- picking
+// A picked index is an offset into whichever record array drew it, so the
+// element it belongs to has to be recovered before anything can be said
+// about it. Doing that here keeps every readout honest about which feature
+// it is describing.
+function resolve(layerId, index) {
+  const c = cube();
+  if (!layerId.startsWith(c.id + '-')) return null;
+  const rest = layerId.slice(c.id.length + 1);
+  const [kind, suffix] = rest.split('-');
+  const rec = kind === 'hex' ? records()
+            : kind === 'pt' ? netRecords('point')
+            : kind === 'sp' ? netRecords('segment') : null;
+  if (!rec) return null;
+  const from = suffix === 'now' ? rec.offsets[S.t] : 0;
+  const i = from + index;
+  if (i >= rec.cell.length) return null;
+  const el = rec.cell[i];
+  return {kind, element: el, value: decode(rec.code[i], c.domain), time: rec.time[i],
+          label: labelFor(kind, el)};
+}
+
+function labelFor(kind, el) {
+  const c = cube();
+  if (kind === 'hex') return `${level().cells[el]} · r${level().resolution}`;
+  if (kind === 'pt') return `structure ${el}`;
+  return `span ${el}`;
+}
+
+// The series behind one element, for the readout. Reading it from the same
+// codes the geometry was drawn from is deliberate: the chart and the cell
+// cannot disagree, because there is only one array.
+function seriesFor(kind, el) {
+  const c = cube(), T = c.times.length;
+  let arr, n;
+  if (kind === 'hex') {
+    const raw = cube().levels[S.level];
+    arr = raw.codesArray || (raw.codesArray = unpack(raw.codes));
+    n = raw.nCells;
+  } else if (kind === 'pt') {
+    arr = c.network.pointCodes.array || (c.network.pointCodes.array = unpack(c.network.pointCodes));
+    n = c.network.nPoints;
+  } else {
+    arr = c.network.segmentCodes.array ||
+          (c.network.segmentCodes.array = unpack(c.network.segmentCodes));
+    n = c.network.nSegments;
   }
-  slider.addEventListener('input', () => {
-    isolated = true;
-    allBtn.textContent = 'show all';
-    apply();
-  });
-  if (pick) {
-    pick.addEventListener('change', () => { window.__platCube = pick.value; apply(); });
+  const out = new Float64Array(T);
+  for (let t = 0; t < T; t++) {
+    const code = arr[t * n + el];
+    out[t] = code === 0 ? NaN : decode(code, c.domain);
   }
-  allBtn.addEventListener('click', () => {
-    isolated = !isolated;
-    allBtn.textContent = isolated ? 'show all' : 'isolate step';
-    apply();
+  return out;
+}
+
+function onPick(info) {
+  if (!info || info.index < 0 || !info.layer) { S.pinned = null; renderReadout(); return; }
+  const hit = resolve(info.layer.id, info.index);
+  if (!hit) { S.pinned = null; renderReadout(); return; }
+  // The click landed on one slice, so that is the moment being asked about.
+  // Leaving the clock where it was reports a different step's number under
+  // the feature the reader just pointed at, which is simply the wrong answer.
+  S.pinned = {kind: hit.kind, element: hit.element, label: hit.label};
+  if (hit.time !== S.t) { setPlaying(false); S.t = hit.time; syncTime(); }
+  draw();
+  renderReadout();
+}
+
+function sparkline(series, domain) {
+  const T = series.length;
+  const W = 240, H = 56;
+  const finite = Array.from(series).filter(isFinite);
+  const lo = Math.min(domain[0], ...finite);
+  const hi = Math.max(domain[1], ...finite);
+  const PAD = 4;  // room for the marker, so nothing has to spill outside
+  const x = i => (T === 1 ? W / 2 : (i / (T - 1)) * W);
+  const y = v => H - PAD - ((v - lo) / (hi - lo || 1)) * (H - 2 * PAD);
+  let d = '', open = false;
+  for (let i = 0; i < T; i++) {
+    if (!isFinite(series[i])) { open = false; continue; }
+    d += (open ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(series[i]).toFixed(1) + ' ';
+    open = true;
+  }
+  const cut = S.threshold * (domain[1] - domain[0]) + domain[0];
+  const cutY = y(cut).toFixed(1);
+  const nowX = x(S.t).toFixed(1);
+  const nowV = series[S.t];
+  const dot = isFinite(nowV)
+    ? `<circle cx="${nowX}" cy="${y(nowV).toFixed(1)}" r="3.1" fill="${SPEC.accent}"/>` : '';
+  return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">
+    <line x1="0" y1="${cutY}" x2="${W}" y2="${cutY}" stroke="${SPEC.muted}"
+          stroke-dasharray="3 3" stroke-width="1" opacity=".6"/>
+    <line x1="${nowX}" y1="0" x2="${nowX}" y2="${H}" stroke="${SPEC.accent}"
+          stroke-width="1" opacity=".35"/>
+    <path d="${d}" fill="none" stroke="${SPEC.accent}" stroke-width="1.8"
+          stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    ${dot}
+  </svg>`;
+}
+
+function renderReadout() {
+  const el = document.getElementById('readout');
+  if (!el) return;
+  if (!S.pinned) { el.classList.remove('on'); document.body.classList.remove('pinned'); return; }
+  const c = cube();
+  const series = seriesFor(S.pinned.kind, S.pinned.element);
+  const finite = Array.from(series).filter(isFinite);
+  const mean = finite.length ? finite.reduce((a, b) => a + b, 0) / finite.length : NaN;
+  const peakIdx = series.indexOf(Math.max(...finite));
+  const cut = c.domain[0] + S.threshold * (c.domain[1] - c.domain[0]);
+  const above = finite.filter(v => v >= cut).length;
+  const now = series[S.t];
+  const unit = c.unit ? ' ' + c.unit : '';
+  el.innerHTML =
+    `<button class="close" aria-label="close">&times;</button>` +
+    `<h2>${S.pinned.label}</h2>` +
+    `<p class="sub">${c.name} · ${c.times[S.t]}</p>` +
+    `<p class="now">${fmt(now)}${unit}</p>` +
+    `<p class="stats">peak ${fmt(Math.max(...finite))} on ${c.times[peakIdx]} · ` +
+    `mean ${fmt(mean)} · ${above} of ${series.length} steps above the floor</p>` +
+    sparkline(series, c.domain);
+  el.classList.add('on');
+  document.body.classList.add('pinned');
+  el.querySelector('.close').addEventListener('click', () => { S.pinned = null; renderReadout(); });
+}
+
+// ------------------------------------------------------------- transport
+let timer = null;
+function tick() {
+  S.t = (S.t + 1) % nTimes();
+  syncTime();
+  draw();
+  renderReadout();
+}
+function setPlaying(on) {
+  S.playing = on;
+  const btn = document.getElementById('play');
+  if (btn) {
+    btn.textContent = on ? '\u23f8' : '\u25b6';
+    btn.setAttribute('aria-label', on ? 'pause' : 'play');
+  }
+  if (timer) { clearInterval(timer); timer = null; }
+  if (on) timer = setInterval(tick, 1000 / S.fps);
+  draw();
+}
+
+function syncTime() {
+  const slider = document.getElementById('time');
+  const label = document.getElementById('step');
+  if (slider) slider.value = String(S.t);
+  if (label) {
+    label.textContent = (S.isolated || S.playing)
+      ? cube().times[S.t]
+      : cube().times[S.t] + ' · all ' + nTimes();
+  }
+}
+
+function syncLevel() {
+  const sel = document.getElementById('level');
+  if (!sel) return;
+  sel.innerHTML = cube().levels
+    .map((l, i) => `<option value="${i}">r${l.resolution} · ${l.nCells.toLocaleString()} cells` +
+                   `${i === cube().levels.length - 1 ? ' · native' : ''}</option>`).join('');
+  sel.value = String(S.level);
+  const note = document.getElementById('coarse-note');
+  if (note) {
+    const native = S.level === cube().levels.length - 1;
+    note.textContent = native
+      ? 'The resolution the model ran at. No aggregation.'
+      : `Rolled up from r${cube().levels[cube().levels.length - 1].resolution} by ` +
+        `${cube().coarsenHow}, so a cell reports the ` +
+        `${cube().coarsenHow === 'max' ? 'worst of its children' : 'average over its children'}.`;
+  }
+}
+
+function syncThreshold() {
+  const out = document.getElementById('thr-val');
+  if (!out) return;
+  const c = cube();
+  const cut = c.domain[0] + S.threshold * (c.domain[1] - c.domain[0]);
+  const rec = records();
+  const total = c.times.length * level().nCells;
+  out.textContent = `above ${fmt(cut)}${c.unit ? ' ' + c.unit : ''} · ` +
+                    `${rec.cell.length.toLocaleString()} of ${total.toLocaleString()} drawn`;
+}
+
+function syncLegend() {
+  const box = document.getElementById('legend-rows');
+  if (!box) return;
+  const c = cube();
+  const l = lutFor(S.ramp);
+  const rows = [];
+  for (let i = 4; i >= 0; i--) {
+    const frac = i / 4;
+    const code = 1 + Math.round(frac * (QUANT - 1));
+    const hex = '#' + [0, 1, 2].map(k => l[code * 3 + k].toString(16).padStart(2, '0')).join('');
+    rows.push(`<div class="row"><span class="sw" style="background:${hex}"></span>` +
+              `<span class="lbl">${fmt(decode(code, c.domain))} ${c.unit || ''}</span></div>`);
+  }
+  box.innerHTML = `<h2>${c.name}</h2>` + rows.join('');
+}
+
+function syncAll() {
+  syncLevel(); syncTime(); syncThreshold(); syncLegend(); renderReadout(); draw();
+}
+
+(function wire() {
+  if (!CUBES.length) { draw(); return; }
+  const model = document.getElementById('model');
+  if (model) model.addEventListener('change', () => {
+    S.model = Number(model.value);
+    S.level = Math.min(S.level, cube().levels.length - 1);
+    S.t = Math.min(S.t, nTimes() - 1);
+    S.pinned = null;
+    if (!cube().network && S.geometry !== 'hex') setGeometry('hex');
+    syncAll();
   });
-  apply();
+  const lvl = document.getElementById('level');
+  if (lvl) lvl.addEventListener('change', () => {
+    S.level = Number(lvl.value); S.pinned = null; syncAll();
+  });
+  const ramp = document.getElementById('ramp');
+  if (ramp) ramp.addEventListener('change', () => { S.ramp = ramp.value; syncLegend(); draw(); });
+
+  function setGeometry(g) {
+    S.geometry = g; S.pinned = null;
+    document.querySelectorAll('#geometry button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.geometry === g)));
+    syncAll();
+  }
+  document.querySelectorAll('#geometry button').forEach(b =>
+    b.addEventListener('click', () => setGeometry(b.dataset.geometry)));
+
+  const time = document.getElementById('time');
+  if (time) {
+    time.max = String(nTimes() - 1);
+    time.addEventListener('input', () => {
+      S.t = Number(time.value);
+      if (!S.isolated) { S.isolated = true; syncStack(); }
+      setPlaying(false);
+      syncTime(); draw(); renderReadout();
+    });
+  }
+  const play = document.getElementById('play');
+  if (play) play.addEventListener('click', () => setPlaying(!S.playing));
+  const speed = document.getElementById('speed');
+  if (speed) speed.addEventListener('input', () => {
+    S.fps = Number(speed.value);
+    document.getElementById('speed-val').textContent = S.fps + ' steps/s';
+    if (S.playing) setPlaying(true);
+  });
+  function syncStack() {
+    const b = document.getElementById('stack');
+    if (b) b.setAttribute('aria-pressed', String(!S.isolated));
+  }
+  const stack = document.getElementById('stack');
+  if (stack) stack.addEventListener('click', () => {
+    S.isolated = !S.isolated; syncStack(); syncTime(); draw();
+  });
+  syncStack();
+
+  const thr = document.getElementById('threshold');
+  if (thr) thr.addEventListener('input', () => {
+    S.threshold = Number(thr.value) / 1000;
+    S.pinned = null;
+    syncThreshold(); draw();
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === ' ') { e.preventDefault(); setPlaying(!S.playing); }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      setPlaying(false);
+      const d = e.key === 'ArrowRight' ? 1 : -1;
+      S.t = Math.min(Math.max(S.t + d, 0), nTimes() - 1);
+      syncTime(); draw(); renderReadout();
+    }
+  });
+  syncAll();
 })();
 </script>
 </body>
@@ -282,36 +805,86 @@ const DECK = new deck.DeckGL({
 
 
 def _view_state(
-    bounds: tuple[float, float, float, float] | None, *, pitch: float = 0.0
+    bounds: tuple[float, float, float, float] | None,
+    *,
+    pitch: float = 0.0,
+    altitude_m: float = 0.0,
 ) -> dict[str, Any]:
     """Frame the data. A map that opens on the wrong continent reads as broken.
 
     ``pitch`` is tilted for a space-time cube, because a stack of slices seen
     from directly overhead is indistinguishable from a single map.
+
+    ``altitude_m`` is the height of the tallest thing being drawn. A cube is
+    not flat, and under a tilted camera its height takes up horizontal room:
+    a stack standing 15 km tall reaches about ``15 * tan(52 deg)`` = 19 km
+    across the screen, which on a 14 km circuit is more than the footprint
+    itself. Fitting to the footprint alone therefore frames the bottom slice
+    correctly and runs the top of the volume off the edge of the window.
     """
     if bounds is None:
         return {"longitude": -98.0, "latitude": 39.5, "zoom": 3.2, "pitch": pitch, "bearing": 0}
     west, south, east, north = bounds
-    span = max(east - west, north - south, 1e-4)
-    # Web Mercator doubles scale per zoom level, so fitting a span is
-    # logarithmic in it. The previous linear fit was tuned around
-    # state-sized extents and saturated badly below them: a 0.2 degree
-    # region came out at zoom 8, which frames a distribution circuit as a
-    # smudge somewhere near a city name. One level is held back as margin so
-    # the outermost features are never clipped by the viewport edge.
     import math
 
-    zoom = max(1.0, min(15.0, math.log2(360.0 / span) - 1.0))
+    bearing = -22.0 if pitch else 0.0
+    span = max(east - west, north - south, 1e-4)
+    lean_deg = 0.0
+    if altitude_m > 0 and pitch > 0:
+        # Degrees of latitude the stack leans across at this tilt.
+        lean_deg = altitude_m * math.tan(math.radians(pitch)) / 111_320.0
+        span += lean_deg
+    # Web Mercator doubles scale per zoom level, so fitting a span is
+    # logarithmic in it - but the constant is not free, and the previous
+    # version dropped it. At zoom z the whole world is 256 * 2**z pixels
+    # wide, so a viewport of W pixels shows 360 * W / (256 * 2**z) degrees.
+    # Omitting W assumes a 256 pixel window and under-zooms every map by
+    # log2(W / 256) - about three and a half levels on a laptop, which is
+    # how a 14 km circuit came out framed inside a 150 km view.
+    #
+    # The viewport is not knowable when a static page is written, so it is
+    # assumed. VIEWPORT_PX is deliberately on the small side: guessing
+    # narrow zooms out and shows context, guessing wide crops the data, and
+    # only one of those is recoverable by the reader.
+    zoom = math.log2(360.0 * VIEWPORT_PX / (256.0 * span))
+    # Half a level of margin so the outermost features are never flush
+    # against the viewport edge.
+    zoom = max(1.0, min(15.0, zoom - 0.5))
+    # The camera looks at the center of the ground footprint. Nudging it
+    # along the lean to "recenter the volume" was tried and is wrong: under
+    # a 52 degree pitch the near edge of the screen sits far closer to the
+    # camera than the center does, so moving the target toward the far field
+    # drops the data into the magnified near field and the view ends up
+    # inside the cube. The lean is paid for in the span above, which zooms
+    # out symmetrically, and that is the whole of the correction.
+    lon_c, lat_c = (west + east) / 2, (south + north) / 2
     return {
-        "longitude": (west + east) / 2,
-        "latitude": (south + north) / 2,
-        "zoom": round(zoom, 2) - (0.8 if pitch else 0.0),
+        "longitude": lon_c,
+        "latitude": lat_c,
+        "zoom": round(zoom, 2),
         "pitch": pitch,
-        "bearing": -22.0 if pitch else 0.0,
+        "bearing": bearing,
     }
 
 
-def _layer_spec(layer: Layer) -> dict[str, Any]:
+def _lean_degrees(cube_layers: list[Layer], pitch: float) -> float:
+    """Degrees of latitude the tallest cube leans across at ``pitch``.
+
+    A cube is not flat, and under a tilted camera its height takes up
+    horizontal room. Fitting to the ground footprint alone frames the bottom
+    slice correctly and runs the top of the volume off the edge.
+    """
+    import math
+
+    if not cube_layers:
+        return 0.0
+    tallest = max(
+        lay.base_altitude_m + lay.slice_height_m * (lay.frame.n_times - 1) for lay in cube_layers
+    )
+    return tallest * math.tan(math.radians(pitch)) / 111_320.0
+
+
+def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     base = {
         "id": _slug(layer.name),
         "name": layer.name,
@@ -329,23 +902,78 @@ def _layer_spec(layer: Layer) -> dict[str, Any]:
             "stroke": layer.stroke,
         }
     if isinstance(layer, CubeLayer):
-        from plat.data import encode
+        from plat.data import QUANTIZE_LEVELS, encode, quantize
 
-        rec = layer.slices()
-        rings = layer.frame.boundaries()
+        # Values rather than colors, one byte each. Shipping the ramp applied
+        # would freeze three choices into the file - the palette, the
+        # threshold and the resolution - and each of those is a question the
+        # reader is better placed to answer than the author. A byte per
+        # (time, cell) is also smaller than a pre-colored record by an order
+        # of magnitude, which is what makes several resolutions affordable
+        # in one page rather than a reason to pick one and defend it.
+        domain = tuple(float(x) for x in layer.scale.domain)
+        # Ring geometry and cell ids belong to the resolution, not to the
+        # model drawn on it. Six models over one grid shipped six identical
+        # copies of both, which on the circuit this was built for was 1.2 MB
+        # of the 2.5 MB page. They are interned here and referenced by
+        # digest instead, so a seventh model costs its values and nothing
+        # else.
+        import hashlib
+
+        registry = grids if grids is not None else {}
+        levels = []
+        for resolution, frame in layer.levels():
+            ids = [str(c) for c in frame.cells]
+            key = hashlib.sha1("\u0000".join(ids).encode()).hexdigest()[:16]
+            if key not in registry:
+                rings = frame.boundaries()
+                registry[key] = {
+                    "resolution": int(resolution),
+                    "nCells": int(frame.n_cells),
+                    "cells": ids,
+                    "rings": encode(rings.reshape(len(rings), -1), "float32"),
+                    "ringLength": int(rings.shape[1]),
+                }
+            levels.append(
+                {
+                    "resolution": int(resolution),
+                    "nCells": int(frame.n_cells),
+                    "grid": key,
+                    "codes": encode(quantize(frame.values, domain).ravel(), "uint8"),
+                }
+            )
+        network = None
+        if layer.network is not None:
+            net = layer.network
+            network = {
+                "nPoints": net.n_points,
+                "nSegments": net.n_segments,
+                "pointLon": encode(net.point_lon.astype("float32"), "float32"),
+                "pointLat": encode(net.point_lat.astype("float32"), "float32"),
+                "pointCodes": encode(quantize(net.point_values, domain).ravel(), "uint8"),
+                "segments": [s.tolist() for s in net.segments],
+                "segmentCodes": encode(quantize(net.segment_values, domain).ravel(), "uint8"),
+            }
+        span = domain[1] - domain[0]
         return {
             **base,
             "kind": "cube",
-            "rings": encode(rings.reshape(len(rings), -1), "float32"),
-            "ringLength": int(rings.shape[1]),
-            "cell": encode(rec["cell"], "uint32"),
-            "time": encode(rec["time"], "uint16"),
-            "altitude": encode(rec["altitude"], "float32"),
-            "colors": encode(rec["rgba"], "uint8"),
-            "values": encode(rec["values"], "float32"),
+            "unit": layer.unit,
+            "levels": levels,
+            "network": network,
+            "domain": list(domain),
             "times": [str(t) for t in layer.frame.times],
-            "fade": 0.12,
             "sliceHeight": layer.slice_height_m,
+            "baseAltitude": layer.base_altitude_m,
+            "alpha": int(layer.opacity * 255),
+            "coarsenHow": layer.coarsen_how,
+            # The layer's threshold becomes the control's starting position
+            # rather than a filter already applied to the payload, so a
+            # reader can lower it and see what the default hid.
+            "threshold": 0.0
+            if span <= 0
+            else max(0.0, min(1.0, (layer.threshold - domain[0]) / span)),
+            "quantLevels": QUANTIZE_LEVELS,
         }
     if isinstance(layer, PointLayer):
         from plat.data import encode
@@ -379,34 +1007,88 @@ def _slug(name: str) -> str:
     return name.lower().replace(" ", "-")
 
 
-def _scrubber_html(layers: list[Layer]) -> str:
-    """Only drawn when there is a time axis to scrub.
+def _controls_html(layers: list[Layer]) -> str:
+    """The panel. Only drawn when there is a time axis to move through.
 
-    With more than one cube the panel also carries a selector, because
-    stacking several space-time volumes in the same view is unreadable -
-    they occupy the same altitudes and occlude each other.
+    Every control here exposes a decision the renderer would otherwise make
+    silently and permanently: which resolution the data is read at, what
+    counts as present, which ramp carries magnitude, and whether the thing
+    being looked at is the ground or the network strung across it. A static
+    export has to answer all four for the reader. A viewer can ask.
     """
     cubes = [lay for lay in layers if isinstance(lay, CubeLayer)]
     if not cubes:
         return ""
-    chooser = ""
-    if len(cubes) > 1:
-        options = "".join(f'<option value="{_slug(c.name)}">{c.name}</option>' for c in cubes)
-        chooser = f'<select id="cube-pick" aria-label="model">{options}</select>'
+    models = "".join(f'<option value="{i}">{c.name}</option>' for i, c in enumerate(cubes))
+    model_group = (
+        f'<div class="grp"><label for="model">model</label>'
+        f'<select id="model">{models}</select></div>'
+        if len(cubes) > 1
+        else ""
+    )
+    has_net = any(c.network is not None for c in cubes)
+    geometry = ""
+    if has_net:
+        geometry = (
+            '<div class="grp"><label>geometry</label>'
+            '<div class="seg" id="geometry" role="group" aria-label="geometry">'
+            '<button data-geometry="hex" aria-pressed="true">hexes</button>'
+            '<button data-geometry="network" aria-pressed="false">network</button>'
+            '<button data-geometry="both" aria-pressed="false">both</button>'
+            "</div>"
+            '<p class="hint">The same model, run at the structures and along '
+            "the spans instead of on the grid. At the resolution the model ran "
+            "at the two agree closely. They come apart as you coarsen, and "
+            "that gap is what the aggregation costs.</p></div>"
+        )
+    ramp_options = "".join(f'<option value="{name}">{name}</option>' for name in _RAMP_NAMES)
     return (
-        '<div class="plat-panel" id="scrubber">'
-        f"<h2>{cubes[0].frame.n_times} time steps</h2>"
-        f"{chooser}"
-        '<span class="step"></span>'
-        '<input type="range" min="0" value="0" step="1" aria-label="time step">'
-        "<button>isolate step</button>"
+        '<div class="plat-panel" id="controls">'
+        "<h2>space-time cube</h2>"
+        + model_group
+        + '<div class="grp"><label for="level">resolution</label>'
+        '<select id="level"></select>'
+        '<p class="hint" id="coarse-note"></p></div>'
+        + geometry
+        + '<div class="grp"><label>time</label>'
+        '<div class="transport">'
+        '<button id="play" aria-label="play">&#9654;</button>'
+        '<button id="stack" aria-pressed="true" '
+        'style="width:auto;padding:0 9px;font-size:11px">stack</button>'
+        '<span class="step" id="step"></span></div>'
+        '<input type="range" id="time" min="0" value="0" step="1" aria-label="time step">'
+        '<input type="range" id="speed" min="1" max="16" value="4" step="1" '
+        'aria-label="playback speed">'
+        '<p class="hint"><span id="speed-val">4 steps/s</span> · space plays, '
+        "arrows step</p></div>"
+        '<div class="grp"><label for="threshold">floor</label>'
+        '<input type="range" id="threshold" min="0" max="1000" value="0" step="1" '
+        'aria-label="value floor">'
+        '<p class="hint" id="thr-val"></p>'
+        '<p class="hint">A cube is mostly empty, and the floor is what makes it '
+        "render at all. It is a control rather than a constant because it "
+        "decides what the map claims exists.</p></div>"
+        '<div class="grp"><label for="ramp">color</label>'
+        f'<select id="ramp">{ramp_options}</select></div>'
         "</div>"
     )
 
 
-def _legend_html(legends: list[Legend], mode: str) -> str:
-    if not legends:
+def _readout_html(layers: list[Layer]) -> str:
+    """Where a clicked feature reports its own history."""
+    if not any(isinstance(lay, CubeLayer) for lay in layers):
         return ""
+    return '<div class="plat-panel" id="readout"></div>'
+
+
+def _legend_html(legends: list[Legend], mode: str, has_cube: bool = False) -> str:
+    """Static stops for fixed layers; a live container when a cube is present.
+
+    A cube's legend cannot be baked, because the ramp and the model it
+    describes are both chosen after the file is written. Leaving the panel
+    out instead would be worse than a stale legend: a choropleth without one
+    is decoration, and that is as true of a volume as of a map.
+    """
     rows = []
     for legend in legends:
         rows.append(f"<h2>{legend.title}</h2>")
@@ -416,6 +1098,10 @@ def _legend_html(legends: list[Legend], mode: str) -> str:
                 f'<div class="row"><span class="sw" style="background:{color}"></span>'
                 f'<span class="lbl">{label}</span></div>'
             )
+    if has_cube:
+        rows.append('<div id="legend-rows"></div>')
+    if not rows:
+        return ""
     return '<div class="plat-panel" id="legend">' + "".join(rows) + "</div>"
 
 
@@ -434,15 +1120,44 @@ def render(
         raise ValueError("mode must be 'light' or 'dark'")
     style = BASEMAPS[mode] if basemap == "auto" else BASEMAPS.get(basemap, basemap)
 
+    grids: dict[str, dict[str, Any]] = {}
+    cube_layers = [lay for lay in layers if isinstance(lay, CubeLayer)]
     spec = {
-        "layers": [_layer_spec(layer) for layer in layers],
+        "layers": [_layer_spec(layer, grids) for layer in layers],
+        "grids": grids,
         # A cube seen from overhead is just a map, so tilt when one is present.
         "view": _view_state(
             bounds,
-            pitch=52.0 if any(isinstance(lay, CubeLayer) for lay in layers) else 0.0,
+            pitch=52.0 if cube_layers else 0.0,
+            altitude_m=max(
+                (
+                    lay.base_altitude_m + lay.slice_height_m * (lay.frame.n_times - 1)
+                    for lay in cube_layers
+                ),
+                default=0.0,
+            ),
         ),
         "basemap": style,
+        # The estimate above is a fallback. Fitting a bounding box needs the
+        # viewport, which Python does not have and the browser does, so the
+        # page refits on load - see fitView().
+        "bounds": list(bounds) if bounds else None,
+        # Degrees the tallest stack leans across under the tilt, for the
+        # refit to leave room for.
+        "lean": _lean_degrees(cube_layers, 52.0) if cube_layers else 0.0,
+        # A dimmed slice has to stay legible as context without competing
+        # with the one in focus; below about a tenth it reads as absent and
+        # the cube stops being a cube.
+        "fade": 0.14,
+        "defaultRamp": _RAMP_NAMES[0],
+        "accent": CATEGORICAL[mode][0],
+        "muted": INK_MUTED[mode],
+        "quantLevels": QUANTIZE_LEVELS,
+        "pointRadius": 38.0,
+        "spanWidth": 26.0,
     }
+    available = ramps(mode)
+    ramp_payload = {name: list(available[name]) for name in _RAMP_NAMES}
     grid = "#e1e0d9" if mode == "light" else "#2c2c2a"
     subtitle_html = f"<p>{subtitle}</p>" if subtitle else ""
 
@@ -455,8 +1170,15 @@ def render(
         .replace("__INK__", INK[mode])
         .replace("__MUTED__", INK_MUTED[mode])
         .replace("__GRID__", grid)
-        .replace("__LEGEND_HTML__", _legend_html(legends or [], mode))
-        .replace("__SCRUBBER_HTML__", _scrubber_html(layers))
+        .replace(
+            "__LEGEND_HTML__",
+            _legend_html(
+                legends or [], mode, has_cube=any(isinstance(lay, CubeLayer) for lay in layers)
+            ),
+        )
+        .replace("__CONTROLS_HTML__", _controls_html(layers))
+        .replace("__READOUT_HTML__", _readout_html(layers))
         .replace("__ACCENT__", CATEGORICAL[mode][0])
+        .replace("__RAMPS__", json.dumps(ramp_payload, separators=(",", ":")))
         .replace("__SPEC__", json.dumps(spec, separators=(",", ":")))
     )

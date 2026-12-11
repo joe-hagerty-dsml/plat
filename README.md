@@ -94,21 +94,48 @@ axis to fit a map throws away the two questions an operator actually has: when
 does this start, and is it still getting worse.
 
 ```python
-cube = plat.CubeLayer(name="Galloping onset", frame=plat.CubeFrame(cells, days, values),
-                      threshold=0.22, slice_height_m=1150.0)
-m = plat.Map(title="Space-time cube", mode="dark")
-m.add(cube, legend="onset")
-m.save("cube.html")
+cube = plat.CubeLayer(
+    name="Galloping onset",
+    frame=plat.CubeFrame(cells_r9, days, values),
+    resolutions=(7, 8),       # the reader picks; the frame's own r9 is always there
+    coarsen_how="max",        # a parent reports its hottest child
+    network=plat.NetworkCubeFrame(  # the same model, run on the circuit itself
+        bus_lon, bus_lat, at_structures, segments, along_spans, days,
+    ),
+    threshold=0.22,
+)
+plat.Map(title="Space-time cube", mode="dark").add(cube).save("cube.html")
 ```
 
-Each time step becomes a translucent slice at its own altitude, the page opens
-with the camera tilted because a stack seen from overhead is just a map, and the
-panel carries a scrubber that isolates one step without hiding the volume around
-it. Pass several cubes and it grows a model selector.
+Each time step becomes a translucent slice at its own altitude, and the page
+opens tilted because a stack seen from overhead is just a map. From there the
+reader drives it: **play** through the series, change **resolution**, switch
+between the hex grid and the **network** the model was run against, move the
+**floor**, change the **ramp**, and click any hexagon, structure or span to get
+its own history as a sparkline.
 
-The threshold is not cosmetic. A full cube is `n_cells × n_times` polygons, and
-`summary()` reports how much was dropped so the reduction is never silent. Full
-detail in [docs/space-time-cube.md](docs/space-time-cube.md).
+Every one of those was a decision frozen into the file before. The page now
+ships **values rather than colors** — one byte per cell per step, zero reserved
+for absent — which is what leaves all of them open, and which made the page
+*smaller* rather than larger: six models at three resolutions, plus 179
+structures and 181 spans, in 0.86 MB against 0.77 MB for the old
+single-resolution version with none of it.
+
+Two things the controls are there to expose rather than decide:
+
+**The floor decides what the map claims exists.** A full cube is
+`n_cells × n_times` polygons and a quiet field is mostly empty, so some floor
+is what makes it render at all. It is a slider, and the panel reports what it
+is currently hiding.
+
+**Coarsening is a claim about what a parent cell means.** `max` and `mean` give
+different pictures, the viewer names which one ran, and the network view is how
+you see what the roll-up cost: on a real distribution circuit the grid and the
+structures agree to 0.2% of the model's range at native resolution and diverge
+to 0.94 on a 0-to-1 onset scale two levels coarser — a cell reporting an onset
+no structure inside it experiences.
+
+Full detail in [docs/space-time-cube.md](docs/space-time-cube.md).
 
 ## Design
 

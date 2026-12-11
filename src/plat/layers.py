@@ -13,7 +13,7 @@ from typing import Any
 
 import numpy as np
 
-from plat.data import CubeFrame, HexFrame, PathFrame, PointFrame
+from plat.data import CubeFrame, HexFrame, NetworkCubeFrame, PathFrame, PointFrame
 from plat.palette import ColorScale, sequential
 
 
@@ -152,13 +152,28 @@ class CubeLayer(Layer):
     frame:
         The cube itself.
     slice_height_m:
-        Vertical spacing between consecutive time steps, in metres of map
+        Vertical spacing between consecutive time steps, in meters of map
         altitude. Larger values separate the slices; smaller ones make the
         stack read as a volume.
     threshold:
-        Values at or below this are not drawn.
+        Values at or below this are not drawn. The renderer exposes it as a
+        control rather than freezing it here, because a threshold that
+        decides what exists should be something the reader can move.
     base_altitude_m:
         Altitude of the first slice.
+    resolutions:
+        Extra H3 resolutions to ship alongside the frame's own, coarsest
+        first - ``(7, 8)`` on an r9 frame gives three levels the reader can
+        switch between. Each is rolled up with :meth:`CubeFrame.coarsen`
+        under :attr:`coarsen_how`, and costs roughly a seventh of the level
+        below it.
+    coarsen_how:
+        ``"max"`` or ``"mean"``. See :meth:`CubeFrame.coarsen` - this choice
+        changes what a coarse cell *claims*, so the renderer displays it.
+    network:
+        The same model sampled on the network itself. When present the
+        renderer can toggle between the grid and the structures and spans,
+        which is the comparison that shows what the grid averaged away.
     """
 
     frame: CubeFrame | None = None
@@ -167,6 +182,10 @@ class CubeLayer(Layer):
     threshold: float = 0.0
     base_altitude_m: float = 0.0
     stroke: bool = False
+    resolutions: tuple[int, ...] = ()
+    coarsen_how: str = "max"
+    network: NetworkCubeFrame | None = None
+    unit: str = ""
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -182,6 +201,42 @@ class CubeLayer(Layer):
             if hi <= lo:
                 hi = lo + 1.0
             self.scale = sequential((lo, hi))
+        if self.coarsen_how not in ("max", "mean"):
+            raise ValueError(f"coarsen_how must be 'max' or 'mean', got {self.coarsen_how!r}")
+        if self.network is not None:
+            theirs = [str(t) for t in self.network.times]
+            mine = [str(t) for t in self.frame.times]
+            if theirs != mine:
+                raise ValueError(
+                    "the network and the grid must share a time axis, or toggling between "
+                    f"them compares different moments: {len(theirs)} steps against {len(mine)}"
+                    + ("" if len(theirs) != len(mine) else " with different labels")
+                )
+
+    def levels(self) -> list[tuple[int, CubeFrame]]:
+        """Every resolution this layer ships, coarsest first.
+
+        The frame's own resolution is always included and is always the
+        finest. A cube whose cells span several resolutions cannot be rolled
+        up coherently and is rejected here rather than quietly mixed.
+        """
+        own = sorted(self.frame.resolutions)
+        if len(own) != 1:
+            raise ValueError(
+                f"a multi-resolution cube cannot be coarsened coherently; the frame mixes "
+                f"resolutions {own}"
+            )
+        native = own[0]
+        extra = sorted({int(r) for r in self.resolutions} - {native})
+        for r in extra:
+            if r > native:
+                raise ValueError(
+                    f"resolution {r} is finer than the frame's r{native}; coarsen only "
+                    "aggregates upward, and inventing detail would be a lie about the data"
+                )
+        out = [(r, self.frame.coarsen(r, how=self.coarsen_how)) for r in extra]
+        out.append((native, self.frame))
+        return out
 
     def occupancy(self) -> tuple[np.ndarray, np.ndarray]:
         """Indices of the (time, cell) pairs that will be drawn."""
@@ -189,7 +244,7 @@ class CubeLayer(Layer):
         return np.nonzero(mask)
 
     def slices(self) -> dict[str, Any]:
-        """Flattened draw records: which cell, at what altitude, in what colour."""
+        """Flattened draw records: which cell, at what altitude, in what color."""
         t_idx, c_idx = self.occupancy()
         values = self.frame.values[t_idx, c_idx]
         altitudes = self.base_altitude_m + t_idx.astype(float) * self.slice_height_m
@@ -217,6 +272,14 @@ class CubeLayer(Layer):
             "occupancy": round(drawn / total, 4) if total else 0.0,
             "resolutions": sorted(self.frame.resolutions),
             "domain": list(self.scale.domain),
+            "levels": [{"resolution": r, "cells": f.n_cells} for r, f in self.levels()],
+            "coarsen_how": self.coarsen_how,
+            "network": None
+            if self.network is None
+            else {
+                "points": self.network.n_points,
+                "segments": self.network.n_segments,
+            },
         }
 
 

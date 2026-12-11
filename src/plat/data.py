@@ -295,7 +295,7 @@ class CubeFrame:
         """Ring coordinates per cell, closed, as ``(n_cells, 7, 2)`` lon/lat.
 
         Sent once for the whole cube rather than once per time step. A slice
-        then costs an index and a colour instead of seven coordinate pairs,
+        then costs an index and a color instead of seven coordinate pairs,
         which is the difference between a cube that loads and one that does
         not.
         """
@@ -315,6 +315,64 @@ class CubeFrame:
     def occupied(self, threshold: float) -> np.ndarray:
         """Boolean mask of (time, cell) entries worth drawing."""
         return np.isfinite(self.values) & (self.values > threshold)
+
+    def coarsen(self, resolution: int, *, how: str = "max") -> CubeFrame:
+        """Roll the cube up to a parent H3 resolution.
+
+        A volume costs cells times time steps, so one resolution coarser is
+        roughly a seventh of the geometry. That is what makes several
+        resolutions shippable in one page, and what lets a reader zoom the
+        *data* rather than only the camera.
+
+        ``how`` is not a detail. Coarsening is a claim about what a parent
+        cell means, and the two defensible claims give different pictures:
+
+        ``"max"``
+            The parent reports its hottest child. A hazard is a worst-case
+            question - a span fails where the ice is thickest, not where the
+            average is - so this is the default, and it is the only reducer
+            here under which a cell that looks quiet at r7 is genuinely
+            quiet at r9.
+        ``"mean"``
+            The parent reports the average over its children, which is what
+            a density or a rate wants, and which will hide a single hot cell
+            inside six calm ones.
+
+        Both are offered because both are right for some field; neither is
+        offered silently, because a reader who changes resolution and sees
+        the numbers move deserves to know the rule that moved them.
+        """
+        _require_h3()
+        if how not in ("max", "mean"):
+            raise ValueError(f"how must be 'max' or 'mean', got {how!r}")
+        current = self.resolutions
+        if any(resolution > r for r in current):
+            raise ValueError(
+                f"coarsen only aggregates upward: resolution {resolution} is finer than "
+                f"the cube's {sorted(current)}"
+            )
+        parents = [h3.cell_to_parent(str(c), resolution) for c in self.cells]
+        order = sorted(set(parents))
+        at = {c: i for i, c in enumerate(order)}
+        idx = np.array([at[p] for p in parents])
+
+        # A parent with no finite child has no value, which is different
+        # from a parent whose children are all zero. Both reducers below
+        # start from a sentinel the data cannot produce and convert it back
+        # to NaN, so "nothing here" survives the roll-up as nothing.
+        out = np.full((self.n_times, len(order)), np.nan)
+        for t in range(self.n_times):
+            row = self.values[t]
+            ok = np.isfinite(row)
+            if how == "max":
+                acc = np.full(len(order), -np.inf)
+                np.maximum.at(acc, idx[ok], row[ok])
+                out[t] = np.where(np.isneginf(acc), np.nan, acc)
+            else:
+                total = np.bincount(idx[ok], weights=row[ok], minlength=len(order))
+                count = np.bincount(idx[ok], minlength=len(order)).astype(float)
+                out[t] = np.where(count > 0, total / np.where(count > 0, count, 1.0), np.nan)
+        return CubeFrame(np.asarray(order, dtype=object), self.times, out)
 
 
 @dataclass
@@ -373,3 +431,152 @@ def union_bounds(items: Iterable[Any]) -> tuple[float, float, float, float] | No
 def _require_h3() -> None:
     if not HAVE_H3:  # pragma: no cover
         raise ImportError("H3 geometry requires the h3 package: pip install 'plat[hex]'")
+
+
+@dataclass
+class NetworkCubeFrame:
+    """The same model's values on the network itself, not on a grid.
+
+    A hex grid answers "what is the hazard over this ground". An asset owner
+    asks a narrower question - what is the hazard *at my structures and
+    along my spans* - and a grid can only answer it by assigning every asset
+    the number of whatever cell contains it.
+
+    How wrong that is depends entirely on the cell size, and measurably so.
+    On the circuit this was built for, the grid and the network agree to
+    within about 0.2% of the model's range at the resolution the model ran
+    at: the forcing varies over terrain that is smoother than a 330 m
+    hexagon, so a structure inside a cell sees very nearly the cell's own
+    conditions. Coarsen two levels and the same comparison reaches 0.94 on
+    a 0-to-1 onset scale - a cell reporting an onset no structure inside it
+    experiences.
+
+    So the frame earns its place twice. It gives each structure and span its
+    own series, which is what ranking assets requires and what a cell index
+    cannot provide. And held against the grid while the resolution changes,
+    it shows what the aggregation costs rather than asserting that it is
+    small.
+
+    Parameters
+    ----------
+    point_lon, point_lat:
+        Structure coordinates.
+    point_values:
+        ``(n_times, n_points)``.
+    segments:
+        One ``(n_vertices, 2)`` lon/lat array per span.
+    segment_values:
+        ``(n_times, n_segments)``.
+    times:
+        Shared with the grid cube, and checked against it when both are on
+        the same layer.
+    """
+
+    point_lon: np.ndarray
+    point_lat: np.ndarray
+    point_values: np.ndarray
+    segments: list[np.ndarray]
+    segment_values: np.ndarray
+    times: np.ndarray
+
+    def __post_init__(self) -> None:
+        self.point_lon = np.asarray(self.point_lon, dtype=float).ravel()
+        self.point_lat = np.asarray(self.point_lat, dtype=float).ravel()
+        self.point_values = np.asarray(self.point_values, dtype=float)
+        self.segment_values = np.asarray(self.segment_values, dtype=float)
+        self.segments = [np.asarray(s, dtype=float) for s in self.segments]
+        self.times = np.asarray([str(t) for t in np.asarray(self.times).ravel()], dtype=object)
+        if self.point_lon.size != self.point_lat.size:
+            raise ValueError(
+                f"point_lon and point_lat must match: "
+                f"{self.point_lon.size} against {self.point_lat.size}"
+            )
+        for label, values, width in (
+            ("point_values", self.point_values, self.point_lon.size),
+            ("segment_values", self.segment_values, len(self.segments)),
+        ):
+            if values.ndim != 2:
+                raise ValueError(f"{label} must be 2-D (times x features), got {values.ndim}-D")
+            if values.shape != (self.times.size, width):
+                raise ValueError(
+                    f"{label} must be (len(times), {width}): got {values.shape} "
+                    f"against ({self.times.size}, {width})"
+                )
+        for i, seg in enumerate(self.segments):
+            if seg.ndim != 2 or seg.shape[1] != 2 or len(seg) < 2:
+                raise ValueError(
+                    f"segment {i} must be (n_vertices, 2) with at least two vertices, "
+                    f"got shape {seg.shape}"
+                )
+
+    @property
+    def n_points(self) -> int:
+        return int(self.point_lon.size)
+
+    @property
+    def n_segments(self) -> int:
+        return len(self.segments)
+
+    @property
+    def n_times(self) -> int:
+        return int(self.times.size)
+
+    def midpoints(self) -> np.ndarray:
+        """One lon/lat per segment, for labelling and for picking readouts."""
+        mids = []
+        for seg in self.segments:
+            half = len(seg) // 2
+            mids.append(seg[half] if len(seg) % 2 else seg[half - 1 : half + 1].mean(0))
+        return np.asarray(mids, dtype=float)
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        lons = [self.point_lon]
+        lats = [self.point_lat]
+        for seg in self.segments:
+            lons.append(seg[:, 0])
+            lats.append(seg[:, 1])
+        lon = np.concatenate(lons)
+        lat = np.concatenate(lats)
+        ok_lon, ok_lat = lon[np.isfinite(lon)], lat[np.isfinite(lat)]
+        if ok_lon.size == 0 or ok_lat.size == 0:
+            raise ValueError("the network has no finite coordinates")
+        return (
+            float(ok_lon.min()),
+            float(ok_lat.min()),
+            float(ok_lon.max()),
+            float(ok_lat.max()),
+        )
+
+
+# Zero is reserved for "no value here", so a real measurement occupies 1..255
+# and an absent one is distinguishable from a low one. That distinction is the
+# whole reason this is not a plain min-max to 0..255: a cube is mostly empty,
+# and a renderer that cannot tell empty from quiet draws the empty parts in
+# the lowest color of the ramp, which is a solid floor under the whole volume.
+QUANTIZE_LEVELS = 254
+
+
+def quantize(values: np.ndarray, domain: tuple[float, float]) -> np.ndarray:
+    """Values to ``uint8`` against a known domain, 0 meaning absent.
+
+    One byte per (time, cell) instead of four for a float and fourteen for a
+    pre-colored record, which is what lets a page carry several resolutions
+    and several models at once. The cost is quantization to one part in 254
+    of the domain - invisible in a color ramp, and stated in the readout
+    rather than hidden, since a reader clicking a cell gets a number back.
+    """
+    lo, hi = (float(x) for x in domain)
+    if not np.isfinite([lo, hi]).all() or hi <= lo:
+        raise ValueError(f"domain must be finite and increasing, got {domain}")
+    v = np.asarray(values, dtype=float)
+    t = np.clip((v - lo) / (hi - lo), 0.0, 1.0)
+    out = np.where(np.isfinite(v), 1 + np.round(t * (QUANTIZE_LEVELS - 1)), 0)
+    return out.astype(np.uint8)
+
+
+def dequantize(codes: np.ndarray, domain: tuple[float, float]) -> np.ndarray:
+    """The inverse of :func:`quantize`; absent entries come back as NaN."""
+    lo, hi = (float(x) for x in domain)
+    c = np.asarray(codes, dtype=float)
+    out = lo + (c - 1) / (QUANTIZE_LEVELS - 1) * (hi - lo)
+    return np.where(c == 0, np.nan, out)

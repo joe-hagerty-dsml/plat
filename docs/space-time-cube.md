@@ -48,17 +48,66 @@ An occupancy near 1.0 means the threshold is doing nothing and the page will
 be heavy. Near 0.0 means it is doing too much and the volume is mostly
 empty. Neither is wrong; both are worth knowing before publishing.
 
-## Coarsen the cube, not the map
+## Resolution is a control, not a decision
 
-The cost grows with cells *times* steps *times* models, so the resolution
-that is right for a map is usually one step too fine for a volume. Rolling
-up one H3 resolution divides the cell count by seven and generally reads
-better, because the cube's job is to show where and when a model fires and
-the detail view is the map beside it.
+The cost of a volume grows with cells *times* steps *times* models, which
+used to mean picking one H3 resolution at build time and defending it. It
+no longer does. Pass `resolutions` and the page ships several and lets the
+reader move between them:
 
 ```python
-parents = [h3.cell_to_parent(c, 8) for c in cells_r9]
+plat.CubeLayer(
+    name="Galloping onset",
+    frame=plat.CubeFrame(cells_r9, days, values),
+    resolutions=(7, 8),      # coarsest first; the frame's own r9 is always included
+    coarsen_how="max",
+)
 ```
+
+Each level costs about a seventh of the one below it, so three levels are
+roughly 1.16x the finest alone — cheap enough that there is no reason to
+choose for the reader.
+
+**`coarsen_how` is a claim, not a detail.** A parent cell has to report
+*something* about its seven children, and the two defensible answers give
+different pictures. `"max"` reports the hottest child, which is the
+worst-case question a hazard asks and the only rule under which a cell that
+looks quiet at r7 is genuinely quiet at r9. `"mean"` reports the average,
+which is what a density or a rate wants and which hides one hot cell inside
+six calm ones. The viewer names which one ran, because a reader who changes
+resolution and watches the numbers move is owed the rule that moved them.
+
+## The grid is not the asset
+
+A grid can only tell you the hazard at your structures by handing each one
+the number of whatever cell contains it. `NetworkCubeFrame` carries the
+same model run at the structures and along the spans instead, and the
+viewer toggles between them:
+
+```python
+plat.CubeLayer(
+    name="Galloping onset",
+    frame=grid_frame,
+    network=plat.NetworkCubeFrame(
+        bus_lon, bus_lat, values_at_structures,
+        segments, values_along_spans, days,
+    ),
+)
+```
+
+How much the two differ is a measured quantity, not a rhetorical one. On
+the distribution circuit this was built against, they agree to within about
+0.2% of the model's range at the resolution the model ran at: the forcing
+varies over terrain smoother than a 330 m hexagon, so a structure inside a
+cell sees very nearly the cell's own conditions. Coarsen two levels and the
+same comparison reaches **0.94 on a 0-to-1 onset scale** — a cell reporting
+an onset no structure inside it experiences.
+
+So the network view earns its place twice. It gives every structure and
+span its own series, which is what ranking assets requires and what a cell
+index cannot provide. And held against the grid while the resolution
+changes, it shows what the aggregation costs rather than asserting that it
+is small.
 
 ## Several models, one view
 
@@ -69,28 +118,73 @@ with the grid, window and camera held fixed is the comparison worth having:
 the shapes differ, and the units do not have to agree for that to be
 legible.
 
-Normalising each model to its own range before building the frame is usually
+Normalizing each model to its own range before building the frame is usually
 right for exactly that reason. What is being compared is where and when each
 one lights up, not whose number is larger.
 
-## The scrubber
+## Transport, floor and color
 
-The panel carries a slider over the time axis and an **isolate step**
-toggle. Isolating fades the other slices to 12% rather than hiding them, so
-a single step keeps the volume it sits inside as context. Dragging the
-slider isolates automatically, since that is what dragging it means.
+The panel carries the time axis as a slider, a **play** control that steps
+through the series, a **stack** toggle, a **floor**, and a ramp chooser.
+Space plays and pauses; the arrow keys step.
+
+Stacked, every step draws at once and the cube is a volume. Isolated — or
+playing — the step in focus draws at full strength and the rest fade to 14%
+rather than vanishing, so a single moment keeps the volume it sits inside
+as context.
+
+The **floor** is the old `threshold`, promoted from a constant to a
+control. It decides what the map claims exists, and a reader should be able
+to lower it and see what the default hid. The panel reports what it is
+currently hiding, in cells and in data units.
+
+The **ramp** chooser offers every scale in [palette.py](../src/plat/palette.py),
+each measured for L\* step uniformity before being offered — one popular
+candidate is excluded on that measurement and the note beside `RAMPS` says
+which and why.
+
+## Clicking a feature
+
+Any hexagon, structure or span reports its own history. The readout gives
+the value at the step in focus, the peak and when it happened, the mean,
+how many steps clear the floor, and a sparkline with the floor drawn across
+it and the current step marked.
+
+The series is read from the same array the geometry was drawn from, so the
+chart and the cell cannot disagree. Clicking also moves the clock to the
+slice that was clicked, because that is the moment being asked about.
 
 ## Wire format
 
-Ring geometry is sent once for the whole cube as a `(n_cells, 7, 2)` array
-of closed lon/lat rings, and each drawn slice costs a cell index, a time
-index, an altitude and a colour. A slice therefore carries 14 bytes rather
-than seven coordinate pairs, which is what keeps a six-model cube under a
-megabyte.
+The page ships **values, not colors**. Each (time, cell) pair is one byte
+against a declared domain, with zero reserved for "absent" so an empty cell
+is distinguishable from a quiet one — otherwise an empty cube draws a solid
+floor in the lowest color of the ramp.
+
+That choice is what makes the controls possible. A pre-colored payload
+freezes the palette, the floor and the resolution into the file; a
+quantized one leaves all three open and is an order of magnitude smaller
+besides. The cost is quantization to one part in 254 of the domain, which
+is half a step — invisible in a ramp, and stated in the readout rather than
+hidden, since clicking a cell returns a number.
+
+Ring geometry and cell ids belong to the **resolution**, not the model, so
+they are interned once and referenced by digest. Six models over one grid
+were shipping six identical copies, which was 1.2 MB of a 2.5 MB page. A
+seventh model now costs its values and nothing else.
 
 H3 has twelve pentagons. `CubeFrame.boundaries()` pads a five-vertex ring by
 repeating its last vertex, so the buffer stays rectangular and the GPU sees
 a degenerate edge instead of a ragged array.
+
+## Framing
+
+A cube is not flat, and under a tilted camera its height takes up
+horizontal room: a stack standing 10 km tall leans about `10 * tan(52°)`
+across the screen, which on a 14 km circuit is most of the footprint again.
+The page therefore refits itself on load using deck.gl's own viewport math,
+with room left for the lean. The Python-side estimate is a fallback,
+because the browser knows the size of the window and Python does not.
 
 ## Limits
 
@@ -107,7 +201,7 @@ Leaflet path does not do altitude at all, which is also true of
 raises rather than silently drawing a flat map.
 
 **The altitude axis is not georeferenced.** Slice altitude is a display
-quantity in metres of map height, chosen so the stack is legible. It is not
+quantity in meters of map height, chosen so the stack is legible. It is not
 a measurement of anything, and a reader who reads it as elevation is being
 misled — which is why the scrubber labels every step with its own time value
 rather than its height.

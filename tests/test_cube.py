@@ -90,7 +90,7 @@ def test_a_cube_of_nothing_is_an_error_rather_than_an_empty_map():
         CubeLayer(name="c", frame=frame)
 
 
-def test_the_rendered_page_carries_a_scrubber_and_a_tilted_camera(tmp_path):
+def test_the_rendered_page_carries_controls_and_a_tilted_camera(tmp_path):
     """Seen from directly overhead a stack of slices is just a map."""
     import re
 
@@ -98,7 +98,7 @@ def test_the_rendered_page_carries_a_scrubber_and_a_tilted_camera(tmp_path):
     m.add(CubeLayer(name="onset", frame=cube(n_times=7), threshold=0.5), legend="onset")
     path = m.save(tmp_path / "cube.html")
     html = path.read_text() if hasattr(path, "read_text") else open(path).read()
-    assert 'id="scrubber"' in html
+    assert 'id="controls"' in html
     assert '"kind":"cube"' in html
     pitch = float(re.search(r'"pitch":([\d.]+)', html).group(1))
     assert pitch > 30.0

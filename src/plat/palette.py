@@ -76,6 +76,61 @@ DIVERGING: dict[Mode, tuple[str, ...]] = {
     "dark": ("#3987e5", "#6da7ec", "#9ec5f4", "#383835", "#e66767", "#d03b3b", "#a62020"),
 }
 
+# Ramps a reader can switch between, because the right encoding for a field
+# is not always knowable in advance - a reader hunting a single hot cell and
+# a reader judging overall level want different things from the same data.
+# Switching is offered; inventing is not. Each ramp below was measured by the
+# same test applied to SEQUENTIAL above, and one candidate was cut by it:
+#
+#   ramp        L* steps mean/sd    peak chroma
+#   sequential        7.35 / 2.62          0.44   (light; the dark variant is 7.08 / 0.77)
+#   viridis           8.44 / 0.54          0.67
+#   heat              8.64 / 0.95          0.61
+#   magma            10.87 / 4.22          0.51   <- not shipped
+#
+# Magma looks better than it measures. An sd of 4.22 means its steps run from
+# nearly flat to nearly four times the average, so equal increments of data
+# are visibly unequal increments of color across the ramp, and a reader
+# comparing two cells against the legend is misled in the middle of it. It is
+# a popular ramp and that is not a reason.
+#
+# Viridis and heat ship as one variant rather than two. Their uniformity is
+# the property being bought, and it is a property of the specific endpoints:
+# re-anchoring them against a second surface is what produced the 2.62 the
+# blue ramp above had to be rebuilt to fix. The cost is real and is stated
+# rather than designed around - on a light surface the top step of each is
+# low-contrast against the page, so the blue sequential remains the default
+# there and these are the alternatives a reader reaches for deliberately.
+RAMPS: dict[str, dict[Mode, tuple[str, ...]]] = {}
+
+VIRIDIS: tuple[str, ...] = (
+    "#440154",
+    "#482878",
+    "#3e4989",
+    "#31688e",
+    "#26828e",
+    "#1f9e89",
+    "#35b779",
+    "#6ece58",
+    "#b5de2b",
+    "#fde725",
+)
+
+# Warm single-direction ramp for fields where high means alarm. Ordered so
+# that "nothing happening" is the pale end, same convention as SEQUENTIAL.
+HEAT: tuple[str, ...] = (
+    "#fff5e6",
+    "#fee0b6",
+    "#fdc086",
+    "#fd9e55",
+    "#f87a33",
+    "#e85a1f",
+    "#cc3f12",
+    "#a82d0d",
+    "#811f0a",
+    "#5c1406",
+)
+
 SURFACE: dict[Mode, str] = {"light": "#fcfcfb", "dark": "#1a1a19"}
 INK: dict[Mode, str] = {"light": "#0b0b0b", "dark": "#ffffff"}
 INK_MUTED: dict[Mode, str] = {"light": "#52514e", "dark": "#c3c2b7"}
@@ -181,3 +236,21 @@ def _check_mode(mode: Mode) -> Mode:
     if mode not in SURFACE:
         raise ValueError(f"mode must be 'light' or 'dark', got {mode!r}")
     return mode
+
+
+def ramps(mode: Mode = "light") -> dict[str, tuple[str, ...]]:
+    """Every named ramp available to a renderer, resolved for one surface.
+
+    The order is the order a chooser should offer them in: the default
+    first. ``sequential`` and ``diverging`` carry per-surface variants;
+    ``viridis`` and ``heat`` are deliberately single-variant - see the note
+    above :data:`VIRIDIS` for why re-anchoring them would cost the property
+    they are chosen for.
+    """
+    m = _check_mode(mode)
+    return {
+        "sequential": SEQUENTIAL[m],
+        "viridis": VIRIDIS,
+        "heat": HEAT,
+        "diverging": DIVERGING[m],
+    }
