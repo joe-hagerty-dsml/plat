@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from plat.data import union_bounds
-from plat.layers import HexLayer, Layer, Legend
+from plat.layers import HexLayer, Layer, Legend, RasterLayer
 from plat.renderers import render as _render
 
 
@@ -41,13 +41,14 @@ class Map:
     def add(self, layer: Layer, *, legend: bool | str = True) -> Map:
         """Add a layer, returning self so calls chain.
 
-        A ``HexLayer`` contributes a legend automatically, because a shaded
-        map without a scale cannot be read.
+        A ``HexLayer`` or ``RasterLayer`` contributes a legend
+        automatically, because a shaded map without a scale cannot be read -
+        and that is as true of pixels as of cells.
         """
         if any(existing.name == layer.name for existing in self.layers):
             raise ValueError(f"a layer named {layer.name!r} is already on this map")
         self.layers.append(layer)
-        if legend and isinstance(layer, HexLayer):
+        if legend and isinstance(layer, (HexLayer, RasterLayer)):
             unit = legend if isinstance(legend, str) else ""
             self.legends.append(Legend.from_scale(layer.name, layer.scale, unit))
         return self

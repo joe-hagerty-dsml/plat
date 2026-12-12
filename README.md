@@ -125,6 +125,26 @@ which says which moments are worth looking at before the reader looks at any of
 them. And the whole view is eight numbers in the URL fragment, so a link lands
 on the state it was taken from.
 
+**Three geometries for one model.** H3 cells, a regular raster, and the network
+the model was run at — switched with the camera, clock and floor held fixed. A
+raster is not a worse hexagon: every pixel covers the same ground, so area is
+comparable across the image without anyone arguing about the projection, and it
+is what a model that solves on a grid actually produces. `RasterFrame` takes the
+same shape `hazard_platform`'s `RasterWindow` produces — values indexed
+`[row, col]` with row 0 on the northern edge — so a platform raster, a GeoTIFF
+read or an `xarray` field drops in without a reshape.
+
+**Cube or flat map.** A volume answers when something happened; a flat map
+answers where it is now. The view toggle collapses the stack to the step in
+focus and flattens the camera with it, because a 2-D map seen through a 3-D lens
+turns every cell into a trapezoid.
+
+**Scale, position, basemap** — the three things a GIS is expected to answer
+without being asked. The scale bar recomputes from the camera on every change,
+the cursor reports its coordinates, and the basemap chooser includes *none*,
+which matters: a field whose own structure is the subject gets judged against
+whatever is underneath it.
+
 Every one of those was a decision frozen into the file before. The page now
 ships **values rather than colors** — one byte per cell per step, zero reserved
 for absent — which is what leaves all of them open, and which made the page

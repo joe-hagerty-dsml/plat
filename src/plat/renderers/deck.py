@@ -20,7 +20,15 @@ import json
 from typing import Any
 
 from plat.data import QUANTIZE_LEVELS
-from plat.layers import CubeLayer, HexLayer, Layer, Legend, PathLayer, PointLayer
+from plat.layers import (
+    CubeLayer,
+    HexLayer,
+    Layer,
+    Legend,
+    PathLayer,
+    PointLayer,
+    RasterLayer,
+)
 from plat.palette import CATEGORICAL, INK, INK_MUTED, SURFACE, hex_to_rgba, ramps
 
 # Offered in this order; the first is the default. Resolved per surface at
@@ -47,6 +55,23 @@ BASEMAPS = {
     "light": "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
     "dark": "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
     "none": None,
+}
+
+# Offered in the viewer's basemap chooser. "voyager" carries roads and
+# place names a muted style drops, which is what a reader doing anything
+# operational asks for first; "none" removes the reference entirely, which
+# is the honest way to look at a field whose own structure is the subject
+# and whose colors would otherwise be judged against a shaded relief.
+VIEWER_BASEMAPS = {
+    "muted": {
+        "light": BASEMAPS["light"],
+        "dark": BASEMAPS["dark"],
+    },
+    "detailed": {
+        "light": "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
+        "dark": "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
+    },
+    "none": {"light": None, "dark": None},
 }
 
 _TEMPLATE = """<!doctype html>
@@ -81,6 +106,16 @@ _TEMPLATE = """<!doctype html>
                 display: flex; flex-direction: column; gap: 10px;
                 max-height: calc(100% - 128px); }
   #left-stack .plat-panel { position: relative; inset: auto; }
+  /* Scale and position: the two things a GIS is expected to answer without
+     being asked, and the two a pretty map most often omits. */
+  #statusbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
+               z-index: 2; display: flex; align-items: center; gap: 14px;
+               padding: 6px 12px; font-size: 11px; color: __MUTED__;
+               font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #scalebar { display: flex; align-items: center; gap: 6px; }
+  #scalebar i { display: block; height: 7px; border: 1px solid __MUTED__;
+                border-top: 0; min-width: 24px; }
+  #coords { min-width: 11.5em; }
   #legend .row { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
   #legend .sw { width: 15px; height: 15px; border-radius: 3px; }
   #legend .lbl { font-variant-numeric: tabular-nums; color: __MUTED__; }
@@ -193,6 +228,8 @@ _TEMPLATE = """<!doctype html>
   <h1>__TITLE__</h1>
   __SUBTITLE__
 </div>
+<div class="plat-panel" id="statusbar"><span id="scalebar"><i></i><b></b></span>
+<span id="coords">&nbsp;</span></div>
 <div id="left-stack">__READOUT_HTML__
 __LEGEND_HTML__</div>
 __CONTROLS_HTML__
@@ -268,6 +305,7 @@ function fmt(v, domain) {
 // Set by wire(); the readout needs to switch geometry when it jumps to a
 // feature that is not currently on screen.
 let setGeometryExternal = () => {};
+let hashLock = false;
 
 // ---------------------------------------------------------------- state
 const CUBES = SPEC.layers.filter(s => s.kind === 'cube');
@@ -279,6 +317,11 @@ const S = {
   // question the reader has not asked yet.
   level: CUBES.length ? CUBES[0].levels.length - 1 : 0,
   geometry: 'hex',
+  // 'cube' stacks the steps in 3-D; 'flat' is an ordinary map of the step
+  // in focus. A volume answers "when did this happen"; a flat map answers
+  // "where is it now", and a viewer that only does the first is a worse
+  // GIS than one that does both.
+  view: 'cube',
   ramp: SPEC.defaultRamp,
   t: 0,
   isolated: false,
@@ -363,7 +406,12 @@ function netRecords(which) {
 }
 
 // ---------------------------------------------------------------- layers
-function altitude(t) { return cube().baseAltitude + t * cube().sliceHeight; }
+function altitude(t) {
+  // Flat means flat: an altitude in a 2-D view is a number the reader
+  // cannot see and the camera has to fight.
+  if (S.view === 'flat') return 0;
+  return cube().baseAltitude + t * cube().sliceHeight;
+}
 
 function colorOf(code, faded) {
   const l = lutFor(S.ramp);
@@ -430,6 +478,25 @@ function pointLayers(rec, range, faded, idSuffix) {
   })];
 }
 
+function rasterSlices(faded, idSuffix) {
+  const c = cube();
+  if (!c.raster) return [];
+  const spec = Object.assign({}, c.raster, {
+    id: c.id + '-ras', alpha: c.alpha, visible: true, floorCode: thresholdCode(),
+    domain: c.domain, unit: c.unit, name: c.name,
+  });
+  // The cube's raster shares the model's codes layout, so the cache key
+  // has to include the step, which rasterImage already does.
+  if (idSuffix === 'now') {
+    return [rasterLayer(spec, S.t, `${c.id}-ras-now`, altitude(S.t), false)];
+  }
+  const out = [];
+  for (let t = 0; t < nTimes(); t++) {
+    out.push(rasterLayer(spec, t, `${c.id}-ras-${t}`, altitude(t), faded));
+  }
+  return out;
+}
+
 function pathLayers(rec, range, faded, idSuffix) {
   const net = cube().network;
   const [from, to] = range;
@@ -467,8 +534,11 @@ function buildCubeLayers() {
   const wants = {
     hex: S.geometry === 'hex' || S.geometry === 'both',
     net: (S.geometry === 'network' || S.geometry === 'both') && !!cube().network,
+    ras: S.geometry === 'raster' && !!cube().raster,
   };
-  const focus = S.isolated || S.playing;
+  // A flat map is one step by definition: stacking is what the third
+  // dimension was for.
+  const focus = S.view === 'flat' || S.isolated || S.playing;
   const full = [0, 0];
   const kinds = [];
   if (wants.hex) kinds.push(['hex', records(), hexLayers]);
@@ -476,9 +546,20 @@ function buildCubeLayers() {
     kinds.push(['pt', netRecords('point'), pointLayers]);
     kinds.push(['sp', netRecords('segment'), pathLayers]);
   }
+  if (wants.ras) {
+    // A raster is a texture, not a record list, so it does not go through
+    // the record machinery the vector kinds share.
+    if (S.view === 'flat') out.push(...rasterSlices(false, 'now'));
+    else {
+      out.push(...rasterSlices(true, 'ctx'));
+      if (focus) out.push(...rasterSlices(false, 'now'));
+    }
+  }
   for (const [, rec, make] of kinds) {
     if (!rec) continue;
-    if (focus) {
+    if (S.view === 'flat') {
+      out.push(...make(rec, [rec.offsets[S.t], rec.offsets[S.t + 1]], false, 'now'));
+    } else if (focus) {
       out.push(...make(rec, [0, rec.cell.length], true, 'ctx'));
       out.push(...make(rec, [rec.offsets[S.t], rec.offsets[S.t + 1]], false, 'now'));
     } else {
@@ -489,8 +570,62 @@ function buildCubeLayers() {
   return out;
 }
 
+// A raster becomes a texture the GPU can sample, built here from the same
+// bytes everything else uses. Cached per (layer, ramp, floor, step) because
+// rebuilding an ImageData on every frame of playback would cost more than
+// the whole rest of the draw.
+const RASTER_CACHE = {};
+function rasterImage(spec, step) {
+  const cut = spec.floorCode === undefined ? 1 : spec.floorCode;
+  const key = `${spec.id}/${S.ramp}/${cut}/${step}`;
+  if (RASTER_CACHE[key]) return RASTER_CACHE[key];
+  const codes = spec.codesArray || (spec.codesArray = unpack(spec.codes));
+  const {rows, cols} = spec;
+  const lut = lutFor(S.ramp);
+  const px = new Uint8ClampedArray(rows * cols * 4);
+  const base = step * rows * cols;
+  for (let i = 0; i < rows * cols; i++) {
+    const v = codes[base + i];
+    // Zero is absent and below the floor is withheld; both are transparent
+    // rather than drawn at the bottom of the ramp, which would put a solid
+    // sheet of pale color over everything the raster does not cover.
+    if (v === 0 || v < cut) { px[i * 4 + 3] = 0; continue; }
+    px[i * 4] = lut[v * 3];
+    px[i * 4 + 1] = lut[v * 3 + 1];
+    px[i * 4 + 2] = lut[v * 3 + 2];
+    px[i * 4 + 3] = spec.alpha;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = cols; canvas.height = rows;
+  canvas.getContext('2d').putImageData(new ImageData(px, cols, rows), 0, 0);
+  RASTER_CACHE[key] = canvas;
+  return canvas;
+}
+
+function rasterLayer(spec, step, id, altitude, faded) {
+  const [w, s, e, n] = spec.bbox;
+  const z = altitude || 0;
+  return new deck.BitmapLayer({
+    id: id,
+    image: rasterImage(spec, step),
+    // Four corners rather than a box, so the image can float at an
+    // altitude in the cube instead of only lying on the ground.
+    bounds: [[w, s, z], [w, n, z], [e, n, z], [e, s, z]],
+    opacity: faded ? SPEC.fade : 1,
+    textureParameters: spec.smooth ? undefined : {
+      minFilter: 'nearest', magFilter: 'nearest',
+    },
+    pickable: !faded,
+    visible: spec.visible,
+    updateTriggers: {image: [S.ramp, step, spec.floorCode]},
+  });
+}
+
 function buildStatic(spec) {
   const {H3HexagonLayer, ScatterplotLayer, PathLayer} = deck;
+  if (spec.kind === 'raster') {
+    return rasterLayer(spec, 0, spec.id, 0, false);
+  }
   if (spec.kind === 'hex') {
     const colors = unpack(spec.colors);
     const values = unpack(spec.values);
@@ -561,6 +696,9 @@ function buildStatic(spec) {
 // a fallback for the case where that fails.
 function fitView() {
   const base = Object.assign({}, SPEC.view);
+  // A flat map is flat. Fitting with the cube's tilt and then flattening
+  // afterwards leaves the reader looking at a 2-D map through a 3-D lens.
+  if (S.view === 'flat') { base.pitch = 0; base.bearing = 0; }
   if (!SPEC.bounds || !deck.WebMercatorViewport) return base;
   const el = document.getElementById('map');
   const width = el.clientWidth || window.innerWidth;
@@ -583,15 +721,49 @@ function fitView() {
   }
 }
 
+// Read before the first camera: a link that asks for a flat map has to get
+// one, and a view state built from the default and corrected afterwards is
+// a frame of the wrong thing plus a jump.
+hashLock = true;
+const RESTORED = readHash();
+hashLock = false;
+let VIEW = fitView();
 const DECK = new deck.DeckGL({
   container: 'map',
   mapStyle: SPEC.basemap,
-  initialViewState: fitView(),
+  initialViewState: VIEW,
   controller: true,
   layers: [],
   onClick: info => { onPick(info); },
-  getTooltip: ({layer, index}) => {
+  onViewStateChange: ({viewState}) => { renderScale(viewState); },
+  onHover: info => {
+    const el = document.getElementById('coords');
+    if (!el) return;
+    const c = info && info.coordinate;
+    el.textContent = c
+      ? `${Math.abs(c[1]).toFixed(5)}°${c[1] >= 0 ? 'N' : 'S'}  ` +
+        `${Math.abs(c[0]).toFixed(5)}°${c[0] >= 0 ? 'E' : 'W'}`
+      : '\u00a0';
+  },
+  getTooltip: info => {
+    const {layer, index} = info;
     if (index < 0 || !layer) return null;
+    const rspec = SPEC.layers.find(s => s.id === layer.id && s.kind === 'raster');
+    if (rspec) {
+      const codes = rspec.codesArray || (rspec.codesArray = unpack(rspec.codes));
+      // BitmapLayer reports where in the image the cursor is, in [0, 1]
+      // from the top-left, which is the only way to get back to a cell.
+      const uv = (info && info.bitmap && info.bitmap.uv) || null;
+      if (!uv) return null;
+      const col = Math.min(rspec.cols - 1, Math.floor(uv[0] * rspec.cols));
+      const row = Math.min(rspec.rows - 1, Math.floor(uv[1] * rspec.rows));
+      const code = codes[row * rspec.cols + col];
+      if (code === 0) return null;
+      const v = rspec.domain[0] + (code - 1) / (QUANT - 1) * (rspec.domain[1] - rspec.domain[0]);
+      return {html: `<b>${rspec.name}</b><br/>${fmt(v, rspec.domain)} ${rspec.unit || ''}` +
+                    `<br/><span style="opacity:.65">${rspec.pixelSizeM[0]} by ` +
+                    `${rspec.pixelSizeM[1]} m pixel</span>`};
+    }
     const spec = SPEC.layers.find(s => s.id === layer.id);
     if (spec && spec.values) {
       const v = unpack(spec.values)[index];
@@ -604,6 +776,30 @@ const DECK = new deck.DeckGL({
                   `<br/><span style="opacity:.65">click for its history</span>`};
   },
 });
+
+// A scale bar has to be computed from the camera, not drawn once: zoom
+// changes what a pixel is worth, and a bar that does not follow is worse
+// than none. The rounding is to 1/2/5 so the number is readable rather
+// than exact-and-ugly.
+function niceDistance(m) {
+  const pow = Math.pow(10, Math.floor(Math.log10(m)));
+  const n = m / pow;
+  return (n >= 5 ? 5 : n >= 2 ? 2 : 1) * pow;
+}
+
+function renderScale(vs) {
+  const bar = document.getElementById('scalebar');
+  if (!bar || !vs) return;
+  // Meters per pixel in Web Mercator at this latitude and zoom.
+  const mpp = 156543.03392 * Math.cos((vs.latitude * Math.PI) / 180) /
+              Math.pow(2, vs.zoom);
+  const target = niceDistance(mpp * 110);
+  const px = Math.max(24, Math.round(target / mpp));
+  const label = target >= 1000 ? `${(target / 1000).toLocaleString()} km`
+                               : `${Math.round(target)} m`;
+  bar.querySelector('i').style.width = px + 'px';
+  bar.querySelector('b').textContent = label;
+}
 
 function draw() {
   DECK.setProps({layers: [...STATIC.map(buildStatic), ...buildCubeLayers()]});
@@ -1044,11 +1240,10 @@ function syncAll() {
 // The whole view is eight numbers, so it fits in a fragment. A reader who
 // finds something is otherwise unable to show it to anyone - they can send
 // the page, not the thing they saw on it.
-let hashLock = false;
 function writeHash() {
   if (hashLock) return;
   const p = [S.model, S.level, S.geometry, S.ramp, S.t,
-             S.isolated ? 1 : 0, Math.round(S.threshold * 1000)];
+             S.isolated ? 1 : 0, Math.round(S.threshold * 1000), S.view];
   const next = '#' + p.join(',');
   if (location.hash !== next) history.replaceState(null, '', next);
 }
@@ -1062,17 +1257,27 @@ function readHash() {
   if (!(model >= 0 && model < CUBES.length)) return false;
   S.model = model;
   S.level = Math.min(Math.max(Number(p[1]) || 0, 0), cube().levels.length - 1);
-  if (['hex', 'network', 'both'].includes(p[2])) S.geometry = p[2];
+  if (['hex', 'network', 'both', 'raster'].includes(p[2])) S.geometry = p[2];
   if (RAMPS[p[3]]) S.ramp = p[3];
   S.t = Math.min(Math.max(Number(p[4]) || 0, 0), nTimes() - 1);
   S.isolated = p[5] === '1';
   S.threshold = Math.min(Math.max((Number(p[6]) || 0) / 1000, 0), 1);
-  if (!cube().network && S.geometry !== 'hex') S.geometry = 'hex';
+  if (S.geometry === 'raster' && !cube().raster) S.geometry = 'hex';
+  if ((S.geometry === 'network' || S.geometry === 'both') && !cube().network) {
+    S.geometry = 'hex';
+  }
+  if (['cube', 'flat'].includes(p[7])) S.view = p[7];
   return true;
 }
 
 function resetView() {
-  DECK.setProps({initialViewState: Object.assign({}, fitView(), {transitionDuration: 420})});
+  VIEW = Object.assign({}, fitView(), {
+    pitch: S.view === 'flat' ? 0 : SPEC.view.pitch,
+    bearing: S.view === 'flat' ? 0 : SPEC.view.bearing,
+    transitionDuration: 420,
+  });
+  DECK.setProps({initialViewState: VIEW});
+  renderScale(VIEW);
 }
 
 (function wire() {
@@ -1100,7 +1305,10 @@ function resetView() {
     // The models here share a grid and a network, so the same cell or span
     // under a different model is exactly the comparison worth keeping.
     keepPin();
-    if (!cube().network && S.geometry !== 'hex') setGeometry('hex');
+    const ok = S.geometry === 'hex'
+      || (S.geometry === 'raster' && cube().raster)
+      || (S.geometry !== 'raster' && cube().network);
+    if (!ok) setGeometry('hex');
     syncAll();
   });
   const lvl = document.getElementById('level');
@@ -1121,7 +1329,8 @@ function resetView() {
 
   setGeometryExternal = function setGeometry(g) {
     S.geometry = g;
-    const shows = k => (k === 'hex' ? g !== 'network' : g !== 'hex');
+    const shows = k => (k === 'hex' ? (g === 'hex' || g === 'both')
+                                    : (g === 'network' || g === 'both'));
     if (S.pinned && !shows(S.pinned.kind)) S.pinned = null;
     document.querySelectorAll('#geometry button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.geometry === g)));
@@ -1130,6 +1339,24 @@ function resetView() {
   const setGeometry = setGeometryExternal;
   document.querySelectorAll('#geometry button').forEach(b =>
     b.addEventListener('click', () => setGeometry(b.dataset.geometry)));
+
+  function setView(v) {
+    if (S.view === v) return;
+    S.view = v;
+    document.querySelectorAll('#view button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.view === v)));
+    // Flat means the camera flattens too, or the reader is looking at a
+    // 2-D map through a 3-D lens and every cell is a trapezoid.
+    resetView();
+    syncAll();
+  }
+  document.querySelectorAll('#view button').forEach(b =>
+    b.addEventListener('click', () => setView(b.dataset.view)));
+
+  const basemap = document.getElementById('basemap');
+  if (basemap) basemap.addEventListener('change', () => {
+    DECK.setProps({mapStyle: SPEC.basemaps[basemap.value] || null});
+  });
 
   const time = document.getElementById('time');
   if (time) {
@@ -1190,20 +1417,21 @@ function resetView() {
     }
   });
 
-  // A shared link has to land on the state it was taken from, which means
-  // reading the fragment before the first paint rather than after it.
-  hashLock = true;
-  const restored = readHash();
-  hashLock = false;
-  if (restored) {
+  // State was read before the camera was built; this is only the DOM
+  // catching up with it.
+  if (RESTORED) {
     if (model) model.value = String(S.model);
     if (ramp) ramp.value = S.ramp;
     if (thr) thr.value = String(Math.round(S.threshold * 1000));
     document.querySelectorAll('#geometry button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.geometry === S.geometry)));
+    document.querySelectorAll('#view button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.view === S.view)));
+    if (basemap) basemap.value = basemap.value;
     syncStack();
   }
   syncAll();
+  renderScale(VIEW);
 })();
 </script>
 </body>
@@ -1403,6 +1631,16 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
                 "segmentCodes": encode(quantize(net.segment_values, domain).ravel(), "uint8"),
                 "containing": containing,
             }
+        raster = None
+        if layer.raster is not None:
+            raster = {
+                "rows": layer.raster.rows,
+                "cols": layer.raster.cols,
+                "bbox": list(layer.raster.bounds()),
+                "codes": encode(quantize(layer.raster.values, domain).ravel(), "uint8"),
+                "smooth": False,
+                "pixelSizeM": [round(v, 1) for v in layer.raster.pixel_size_m()],
+            }
         span = domain[1] - domain[0]
         return {
             **base,
@@ -1411,6 +1649,7 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
             "description": layer.description,
             "levels": levels,
             "network": network,
+            "raster": raster,
             "domain": list(domain),
             "times": [str(t) for t in layer.frame.times],
             "sliceHeight": layer.slice_height_m,
@@ -1423,6 +1662,32 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
             "threshold": 0.0
             if span <= 0
             else max(0.0, min(1.0, (layer.threshold - domain[0]) / span)),
+            "quantLevels": QUANTIZE_LEVELS,
+        }
+    if isinstance(layer, RasterLayer):
+        from plat.data import QUANTIZE_LEVELS, encode, quantize
+
+        # Values, not pixels. A pre-colored raster cannot be recolored,
+        # rethresholded, or read for a number under the cursor, and the
+        # image the GPU wants is cheap to build in the browser from one
+        # byte per cell. Row 0 is the northern edge, which is both the
+        # platform's convention and the one BitmapLayer expects.
+        domain = tuple(float(x) for x in layer.scale.domain)
+        frame = layer.frame
+        return {
+            **base,
+            "kind": "raster",
+            "unit": layer.unit,
+            "description": layer.description,
+            "rows": frame.rows,
+            "cols": frame.cols,
+            "bbox": list(frame.bounds()),
+            "domain": list(domain),
+            "codes": encode(quantize(frame.values, domain).ravel(), "uint8"),
+            "times": None if frame.times is None else [str(t) for t in frame.times],
+            "smooth": layer.smooth,
+            "alpha": int(layer.opacity * 255),
+            "pixelSizeM": [round(v, 1) for v in frame.pixel_size_m()],
             "quantLevels": QUANTIZE_LEVELS,
         }
     if isinstance(layer, PointLayer):
@@ -1477,24 +1742,44 @@ def _controls_html(layers: list[Layer]) -> str:
         else ""
     )
     has_net = any(c.network is not None for c in cubes)
+    has_raster = any(c.raster is not None for c in cubes)
     geometry = ""
-    if has_net:
+    if has_net or has_raster:
+        buttons = ['<button data-geometry="hex" aria-pressed="true">hexes</button>']
+        if has_raster:
+            buttons.append('<button data-geometry="raster" aria-pressed="false">raster</button>')
+        if has_net:
+            buttons.append('<button data-geometry="network" aria-pressed="false">network</button>')
+            buttons.append('<button data-geometry="both" aria-pressed="false">both</button>')
         geometry = (
             '<div class="grp"><label>geometry</label>'
             '<div class="seg" id="geometry" role="group" aria-label="geometry">'
-            '<button data-geometry="hex" aria-pressed="true">hexes</button>'
-            '<button data-geometry="network" aria-pressed="false">network</button>'
-            '<button data-geometry="both" aria-pressed="false">both</button>'
-            "</div>"
-            '<p class="hint">The same model, run at the structures and along '
-            "the spans instead of on the grid. At the resolution the model ran "
-            "at the two agree closely. They come apart as you coarsen, and "
-            "that gap is what the aggregation costs.</p></div>"
+            + "".join(buttons)
+            + "</div>"
+            + (
+                '<p class="hint">The same model on three geometries: H3 cells, '
+                "a regular raster where every pixel is the same size, and the "
+                "network it was run at. The grid and the assets agree at native "
+                "resolution and come apart as you coarsen, which is what the "
+                "aggregation costs.</p></div>"
+                if has_raster
+                else '<p class="hint">The same model, run at the structures and '
+                "along the spans instead of on the grid. At the resolution the "
+                "model ran at the two agree closely. They come apart as you "
+                "coarsen, and that gap is what the aggregation costs.</p></div>"
+            )
         )
     ramp_options = "".join(f'<option value="{name}">{name}</option>' for name in _RAMP_NAMES)
     return (
         '<div class="plat-panel" id="controls">'
         "<h2>space-time cube</h2>" + model_group + '<p class="what" id="model-what"></p>'
+        '<div class="grp"><label>view</label>'
+        '<div class="seg" id="view" role="group" aria-label="view">'
+        '<button data-view="cube" aria-pressed="true">cube</button>'
+        '<button data-view="flat" aria-pressed="false">flat map</button>'
+        "</div>"
+        '<p class="hint">A volume answers when something happened. A flat map '
+        "answers where it is now.</p></div>"
         '<div class="grp"><label for="level">resolution</label>'
         '<select id="level"></select>'
         '<p class="hint" id="coarse-note"></p></div>'
@@ -1520,6 +1805,12 @@ def _controls_html(layers: list[Layer]) -> str:
         "decides what the map claims exists.</p></div>"
         '<div class="grp"><label for="ramp">color</label>'
         f'<select id="ramp">{ramp_options}</select></div>'
+        '<div class="grp"><label for="basemap">basemap</label>'
+        '<select id="basemap">'
+        '<option value="muted">muted</option>'
+        '<option value="detailed">detailed</option>'
+        '<option value="none">none</option>'
+        "</select></div>"
         "</div>"
     )
 
@@ -1588,6 +1879,7 @@ def render(
             ),
         ),
         "basemap": style,
+        "basemaps": {k: v[mode] for k, v in VIEWER_BASEMAPS.items()},
         # The estimate above is a fallback. Fitting a bounding box needs the
         # viewport, which Python does not have and the browser does, so the
         # page refits on load - see fitView().

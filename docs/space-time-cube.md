@@ -109,6 +109,86 @@ index cannot provide. And held against the grid while the resolution
 changes, it shows what the aggregation costs rather than asserting that it
 is small.
 
+## Three geometries for one model
+
+A model can carry up to three representations of itself, and the viewer
+switches between them with the camera, the clock and the floor held fixed:
+
+| geometry | what it is | what it is good at |
+|---|---|---|
+| hexes | H3 cells at any shipped resolution | neighborhood structure, roll-up |
+| raster | a regular grid, equal-area pixels | comparing area without a projection argument |
+| network | the structures and spans themselves | ranking assets, per-asset history |
+
+**A raster is not a worse hexagon.** It is what a model that solves on a
+grid actually produces, and converting it to cells to draw it throws away
+the property it has that a vector layer does not: every pixel covers the
+same ground, so area is comparable across the whole image without anyone
+having to argue about the projection.
+
+```python
+plat.CubeLayer(
+    name="Galloping onset",
+    frame=grid_frame,                     # H3
+    raster=plat.RasterFrame(              # the same model on a regular grid
+        values,                           # (n_times, rows, cols), row 0 north
+        west, south, east, north, times=days,
+    ),
+    network=plat.NetworkCubeFrame(...),   # the same model at the assets
+)
+```
+
+`RasterFrame` is deliberately the same shape as `hazard_platform`'s
+`RasterWindow`: values indexed `[row, col]` with **row 0 on the northern
+edge**, plus a lat/lon box. A raster from the platform, from a GeoTIFF read
+or from `xarray` drops in without a reshape, and the one convention worth
+getting wrong is stated once rather than in every caller.
+
+It ships as values, not pixels, for the same reason the cube does — the
+browser builds the texture from one byte per cell and the current ramp, so
+a raster recolors, rethresholds and reads for a number under the cursor
+like everything else. Non-finite cells are transparent rather than drawn
+at the bottom of the ramp, which is the raster form of the distinction the
+quantizer reserves zero for: *no data here* is not *a low value here*.
+
+`pixel_size_m()` is reported in the summary and in the tooltip, because the
+first thing a reader needs about a raster is whether they are looking at a
+measurement or at an interpolation. Bilinear smoothing is off by default
+for the same reason: a smoothed raster reads as higher resolution than it
+is.
+
+A standalone `RasterLayer` works without any cube, for a field that does
+not move.
+
+## Cube or flat map
+
+A volume answers *when did this happen*. A flat map answers *where is it
+now*. A viewer that only does the first is a worse GIS than one that does
+both, so the view toggle collapses the stack to the step in focus and
+flattens the camera with it — a 2-D map seen through a 3-D lens turns every
+cell into a trapezoid.
+
+Everything else keeps working across the switch: the same geometries, the
+same floor, the same ramp, the same click target.
+
+## Scale, position, basemap
+
+Three things a GIS is expected to answer without being asked, and that a
+pretty map most often omits.
+
+The **scale bar** is recomputed from the camera on every view change —
+meters per pixel in Web Mercator at the current latitude and zoom, rounded
+to a 1/2/5 step so the number is readable. A bar that does not follow the
+camera is worse than none.
+
+The **coordinate readout** gives the position under the cursor.
+
+The **basemap** chooser offers *muted* (the default, designed per surface),
+*detailed* (roads and place names, which is what anyone doing something
+operational asks for first) and *none* — which matters more than it
+sounds. A field whose own structure is the subject is judged against
+whatever is underneath it, and sometimes the honest background is nothing.
+
 ## Several models, one view
 
 Pass more than one `CubeLayer` and the panel grows a selector. Only the

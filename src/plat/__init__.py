@@ -9,8 +9,15 @@ interactive. The Leaflet renderer is kept as a reference implementation and a
 fallback.
 """
 
-from plat.data import CubeFrame, HexFrame, NetworkCubeFrame, PathFrame, PointFrame
-from plat.layers import CubeLayer, HexLayer, Legend, PathLayer, PointLayer
+from plat.data import (
+    CubeFrame,
+    HexFrame,
+    NetworkCubeFrame,
+    PathFrame,
+    PointFrame,
+    RasterFrame,
+)
+from plat.layers import CubeLayer, HexLayer, Legend, PathLayer, PointLayer, RasterLayer
 from plat.map import Map
 from plat.palette import categorical, diverging, sequential
 from plat.renderers import available, resolve
@@ -19,6 +26,8 @@ __version__ = "0.1.1"
 __all__ = [
     "CubeFrame",
     "NetworkCubeFrame",
+    "RasterFrame",
+    "RasterLayer",
     "CubeLayer",
     "Map",
     "HexFrame",

@@ -13,7 +13,14 @@ from typing import Any
 
 import numpy as np
 
-from plat.data import CubeFrame, HexFrame, NetworkCubeFrame, PathFrame, PointFrame
+from plat.data import (
+    CubeFrame,
+    HexFrame,
+    NetworkCubeFrame,
+    PathFrame,
+    PointFrame,
+    RasterFrame,
+)
 from plat.palette import ColorScale, sequential
 
 
@@ -185,6 +192,13 @@ class CubeLayer(Layer):
     resolutions: tuple[int, ...] = ()
     coarsen_how: str = "max"
     network: NetworkCubeFrame | None = None
+    raster: RasterFrame | None = None
+    """The same model on a regular grid, as pixels.
+
+    The third representation of one model, alongside the H3 grid and the
+    network. A raster is not a worse hexagon: every pixel is the same size,
+    so area is comparable across the image without a projection argument,
+    and it is what a model that solves on a grid actually produces."""
     unit: str = ""
     description: str = ""
     """One line on what this model is and what its number means.
@@ -209,6 +223,20 @@ class CubeLayer(Layer):
             self.scale = sequential((lo, hi))
         if self.coarsen_how not in ("max", "mean"):
             raise ValueError(f"coarsen_how must be 'max' or 'mean', got {self.coarsen_how!r}")
+        if self.raster is not None:
+            if not self.raster.is_temporal:
+                raise ValueError(
+                    "a cube's raster needs a time axis; pass times to the RasterFrame "
+                    "or add it as a standalone RasterLayer instead"
+                )
+            mine = [str(t) for t in self.frame.times]
+            theirs = [str(t) for t in self.raster.times]
+            if theirs != mine:
+                raise ValueError(
+                    "the raster and the grid must share a time axis, or toggling "
+                    f"between them compares different moments: {len(theirs)} steps "
+                    f"against {len(mine)}"
+                )
         if self.network is not None:
             theirs = [str(t) for t in self.network.times]
             mine = [str(t) for t in self.frame.times]
@@ -286,6 +314,77 @@ class CubeLayer(Layer):
                 "points": self.network.n_points,
                 "segments": self.network.n_segments,
             },
+            "raster": None
+            if self.raster is None
+            else {
+                "rows": self.raster.rows,
+                "cols": self.raster.cols,
+                "pixel_size_m": [round(v, 1) for v in self.raster.pixel_size_m()],
+            },
+        }
+
+
+@dataclass
+class RasterLayer(Layer):
+    """A gridded field, drawn as pixels rather than as features.
+
+    A raster is not a worse hexagon. It is what a model that solves on a
+    grid actually produces, and converting it to cells to draw it throws
+    away the one property it has that a vector layer does not: every pixel
+    is the same size, so area is comparable across the whole image without
+    a projection argument.
+
+    The image is built in the browser from values and the current ramp, not
+    baked here, for the same reason the cube ships values: a pre-colored
+    raster cannot be recolored, rethresholded, or read for a number under
+    the cursor.
+
+    Parameters
+    ----------
+    frame:
+        The grid and its box. 3-D frames carry a time axis and can be
+        stacked in the cube alongside hex volumes.
+    scale:
+        Defaults to a sequential ramp over the frame's own finite range.
+    smooth:
+        Bilinear sampling between pixels. Off by default: a smoothed raster
+        reads as higher resolution than it is, and the whole reason a
+        reader is given ``pixel_size_m`` is so they know what they are
+        looking at.
+    """
+
+    frame: RasterFrame | None = None
+    scale: ColorScale | None = None
+    smooth: bool = False
+    unit: str = ""
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.frame is None:
+            raise ValueError("RasterLayer requires a frame")
+        finite = self.frame.values[np.isfinite(self.frame.values)]
+        if self.scale is None:
+            lo, hi = float(finite.min()), float(finite.max())
+            if hi <= lo:
+                hi = lo + 1.0
+            self.scale = sequential((lo, hi))
+
+    def bounds(self):
+        return self.frame.bounds()
+
+    def summary(self) -> dict[str, Any]:
+        dx, dy = self.frame.pixel_size_m()
+        return {
+            "type": "raster",
+            "name": self.name,
+            "rows": self.frame.rows,
+            "cols": self.frame.cols,
+            "pixels": self.frame.rows * self.frame.cols,
+            "times": self.frame.n_times,
+            "pixel_size_m": [round(dx, 1), round(dy, 1)],
+            "domain": list(self.scale.domain),
+            "smooth": self.smooth,
         }
 
 

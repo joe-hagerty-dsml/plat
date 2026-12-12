@@ -283,6 +283,7 @@ def test_every_control_the_panel_renders_is_actually_wired():
         "speed-val",
         "step",
         "model-what",
+        "statusbar",
     }
     script = body[body.index("<script>") :]
     for name in sorted(controls):

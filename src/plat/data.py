@@ -580,3 +580,96 @@ def dequantize(codes: np.ndarray, domain: tuple[float, float]) -> np.ndarray:
     c = np.asarray(codes, dtype=float)
     out = lo + (c - 1) / (QUANTIZE_LEVELS - 1) * (hi - lo)
     return np.where(c == 0, np.nan, out)
+
+
+@dataclass
+class RasterFrame:
+    """A gridded field and the geographic box it covers.
+
+    Deliberately the same shape as ``hazard_platform``'s ``RasterWindow``:
+    ``values`` indexed ``[row, col]`` with **row 0 on the northern edge**,
+    plus a lat/lon box. A raster that arrives from the platform, from a
+    GeoTIFF read, or from ``xarray`` should drop in without a reshape, and
+    the one convention worth getting wrong - which way is up - is stated
+    once here instead of in every caller.
+
+    ``values`` may be 2-D for a single field or 3-D ``(n_times, rows,
+    cols)`` for one that moves, in which case ``times`` labels the steps and
+    the layer can be stacked in a space-time cube like any other.
+
+    Non-finite cells are transparent rather than drawn at the bottom of the
+    ramp, which is the raster equivalent of the distinction the cube's
+    quantizer reserves zero for: *no data here* is not *a low value here*.
+    """
+
+    values: np.ndarray
+    west: float
+    south: float
+    east: float
+    north: float
+    times: np.ndarray | None = None
+
+    def __post_init__(self) -> None:
+        self.values = np.asarray(self.values, dtype=float)
+        if self.values.ndim not in (2, 3):
+            raise ValueError(
+                f"values must be 2-D (rows, cols) or 3-D (times, rows, cols), "
+                f"got {self.values.ndim}-D"
+            )
+        if self.values.ndim == 3 and self.times is None:
+            raise ValueError("a 3-D raster needs times to label its steps")
+        if self.times is not None:
+            self.times = np.asarray([str(t) for t in np.asarray(self.times).ravel()], dtype=object)
+            if self.values.ndim == 2:
+                self.values = self.values[None, :, :]
+            if len(self.times) != self.values.shape[0]:
+                raise ValueError(
+                    f"values has {self.values.shape[0]} steps against {len(self.times)} time labels"
+                )
+        for name in ("west", "south", "east", "north"):
+            setattr(self, name, float(getattr(self, name)))
+        if not self.east > self.west:
+            raise ValueError(f"east must exceed west, got {self.west} to {self.east}")
+        if not self.north > self.south:
+            raise ValueError(f"north must exceed south, got {self.south} to {self.north}")
+        if min(self.rows, self.cols) < 1:
+            raise ValueError("a raster needs at least one cell")
+        if not np.isfinite(self.values).any():
+            raise ValueError("the raster has no finite values to draw")
+
+    @property
+    def rows(self) -> int:
+        return int(self.values.shape[-2])
+
+    @property
+    def cols(self) -> int:
+        return int(self.values.shape[-1])
+
+    @property
+    def n_times(self) -> int:
+        return 1 if self.values.ndim == 2 else int(self.values.shape[0])
+
+    @property
+    def is_temporal(self) -> bool:
+        return self.times is not None
+
+    def bounds(self) -> tuple[float, float, float, float]:
+        return (self.west, self.south, self.east, self.north)
+
+    def pixel_size_m(self) -> tuple[float, float]:
+        """Meters per pixel at the window's mid-latitude.
+
+        Reported rather than assumed, because a raster's resolution is the
+        first thing that decides whether a reader is looking at a
+        measurement or at an interpolation.
+        """
+        import math
+
+        mid = math.radians((self.north + self.south) / 2.0)
+        dx = (self.east - self.west) / self.cols * 111_320.0 * math.cos(mid)
+        dy = (self.north - self.south) / self.rows * 110_540.0
+        return (abs(dx), abs(dy))
+
+    def frame_at(self, step: int = 0) -> np.ndarray:
+        """One 2-D field, north-up."""
+        return self.values[step] if self.values.ndim == 3 else self.values
