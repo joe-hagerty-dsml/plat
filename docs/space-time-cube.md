@@ -208,10 +208,41 @@ The panel carries the time axis as a slider, a **play** control that steps
 through the series, a **stack** toggle, a **floor**, and a ramp chooser.
 Space plays and pauses; the arrow keys step.
 
-Stacked, every step draws at once and the cube is a volume. Isolated — or
-playing — the step in focus draws at full strength and the rest fade to 14%
-rather than vanishing, so a single moment keeps the volume it sits inside
-as context.
+### How much of the stack is standing
+
+Three amounts, and the default is the one that fixes a problem the altitude
+axis creates.
+
+**build up** — steps 0 to *t*, with *t* on top. A slice in the middle of a
+finished volume has every later slice drawn above it, so scrubbing to it
+shows the reader the ones on top instead of the one they asked for. Letting
+the stack accrete puts the step in focus at the summit, where nothing can be
+in front of it, and makes playback read as the storm arriving rather than as
+a highlight sliding through a solid. Steps after *t* are not drawn at all.
+
+**one step** — only *t*.
+
+**all** — the finished volume with *t* picked out, which is the old
+behavior and still the right one for judging the shape of the whole window
+at once.
+
+In every mode the step in focus draws at full strength and the rest fade to
+14% rather than vanishing, so a moment keeps whatever volume it sits in.
+
+### What has accumulated
+
+A volume is a picture of a quantity nobody can read off it. Thirteen
+translucent slices do not add up by eye, and *how much has landed so far*
+is exactly the number an operator wants from a storm.
+
+So under the transport there is a running total, summed over the cells
+actually drawn — the floor and the resolution on screen, not the whole
+array — and charted as it accretes with the stack. A dashed ghost shows the
+rest of the window, so the reader can see both where they are and how much
+is still to come, and the share is reported alongside the figure because
+"two thirds of the way through this" is readable without knowing the units.
+
+Switching to the network sums over spans instead of cells, and says so.
 
 The **floor** is the old `threshold`, promoted from a constant to a
 control. It decides what the map claims exists, and a reader should be able

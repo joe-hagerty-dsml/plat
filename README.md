@@ -120,6 +120,19 @@ gap. Since the typical asset agrees with its cell, the readout also links to
 the worst disagreement anywhere on the network at that step, so the comparison
 is reachable rather than theoretical.
 
+**The stack builds up.** By default the volume accretes: steps 0 to *t* are
+drawn with *t* on top, and nothing after it. A slice in the middle of a finished
+stack has every later slice in front of it, so scrubbing to one shows the reader
+the ones above it — letting it build puts the step in focus at the summit where
+nothing can occlude it, and playback reads as the storm arriving rather than as
+a highlight sliding through a solid. *One step* and *all* are still there.
+
+**And it reports what it has accumulated.** A volume is a picture of a quantity
+nobody can read off it — thirteen translucent slices do not add up by eye. A
+running total under the transport charts the sum over the cells actually drawn
+as the stack accretes, with a dashed ghost of the rest of the window and the
+share alongside.
+
 A strip above the transport shows the share of cells above the floor per step,
 which says which moments are worth looking at before the reader looks at any of
 them. And the whole view is eight numbers in the URL fragment, so a link lands

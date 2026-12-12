@@ -324,3 +324,73 @@ def test_the_keyboard_shortcuts_the_panel_advertises_exist():
     for key, token in (("space", "' '"), ("arrows", "ArrowRight"), ("r", "'r'")):
         assert key in advertised, f"{key} is not advertised to the reader"
         assert token in handler, f"{key} is advertised but not handled"
+
+
+# ------------------------------------------------------------- accretion
+def test_the_stack_offers_three_amounts_of_itself():
+    """Build is the default, and it is the one that fixes occlusion.
+
+    A slice in the middle of a finished volume has every later slice drawn
+    above it, so scrubbing to it shows the reader the ones on top instead.
+    Letting the stack accrete puts the step in focus at the summit, where
+    nothing can be in front of it.
+    """
+    html = plat.Map(title="T").add(CubeLayer(name="c", frame=cube(n_times=6))).to_html()
+    for mode in ("build", "one", "all"):
+        assert f'data-stack="{mode}"' in html, mode
+    # Build is pressed on load.
+    seg = html[html.index('id="stack"') :]
+    seg = seg[: seg.index("</div>")]
+    pressed = re.findall(r'data-stack="(\w+)" aria-pressed="true"', seg)
+    assert pressed == ["build"]
+
+    from plat.renderers import deck
+
+    t = deck._TEMPLATE
+    assert "stackMode: 'build'" in t
+    # Later steps are not drawn at all in build mode: the range stops at
+    # the current step rather than fading past it.
+    build = t[t.index("} else if (mode === 'build') {") :]
+    build = build[: build.index("} else {")]
+    assert "here[0]" in build and "rec.cell.length" not in build
+
+
+def test_links_written_before_the_third_mode_still_land():
+    """1 meant isolated and 0 meant the finished stack. Both were published."""
+    from plat.renderers import deck
+
+    read = deck._TEMPLATE[deck._TEMPLATE.index("function readHash") :]
+    read = read[: read.index("\nfunction ")]
+    assert "'one'" in read and "'all'" in read
+    assert "p[5] === '1'" in read
+
+
+def test_the_cumulative_chart_sums_what_is_drawn():
+    """The volume is a picture of a quantity it cannot be read for.
+
+    Thirteen translucent slices do not add up by eye, and how much has
+    landed so far is the number an operator actually wants.
+    """
+    from plat.renderers import deck
+
+    t = deck._TEMPLATE
+    assert "function cumulative" in t and "function renderCumulative" in t
+    assert 'id="cumulative"' in plat.Map(title="T").add(CubeLayer(name="c", frame=cube())).to_html()
+    fn = t[t.index("function cumulative()") :]
+    fn = fn[: fn.index("\nfunction ")]
+    # Summed over the records actually drawn, so it answers for what is on
+    # screen rather than for the whole array.
+    assert "thresholdCode()" in fn and "rec.offsets" in fn
+    # Reported as a share of the final total, so it is readable without units.
+    render = t[t.index("function renderCumulative") :]
+    render = render[: render.index("\nfunction ")]
+    assert "total" in render and "% of the window" in render
+
+
+def test_a_running_total_is_not_printed_in_exponential():
+    """It is literally a count; e+3 on a count reads as an error."""
+    from plat.renderers import deck
+
+    fn = deck._TEMPLATE[deck._TEMPLATE.index("function fmtTotal") :]
+    fn = fn[: fn.index("\nfunction ")]
+    assert "toLocaleString" in fn and "toExponential" not in fn

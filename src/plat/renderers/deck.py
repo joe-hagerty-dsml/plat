@@ -189,6 +189,11 @@ _TEMPLATE = """<!doctype html>
                    transform-origin: center bottom; }
   #timeline .bar.now { background: __INK__; transform: scaleX(1); }
   #timeline .bar:hover { transform: scaleX(1); }
+  /* What has accumulated by the step on screen - the quantity the stack is
+     a picture of, which the stack itself cannot be read for. */
+  #cumulative { position: relative; height: 34px; margin: 9px 0 2px; }
+  #cumulative svg { display: block; width: 100%; height: 34px; }
+  #controls .seg { margin-top: 7px; }
 
   #readout { width: 272px; display: none; flex: 0 1 auto; overflow-y: auto; }
   #readout.on { display: block; }
@@ -322,6 +327,19 @@ function digitsFor(domain) {
   if (!(step > 0) || !isFinite(step)) return 3;
   return Math.min(6, Math.max(0, Math.ceil(-Math.log10(step))));
 }
+// A running total is a different kind of number from a reading: it grows
+// without bound, nobody compares it to a ramp, and exponential notation on
+// a quantity that is literally a count reads as an error. Thousands
+// separators, and precision that falls away as the number grows.
+function fmtTotal(v) {
+  if (!isFinite(v)) return '--';
+  const a = Math.abs(v);
+  const digits = a >= 1000 ? 0 : a >= 10 ? 1 : 2;
+  return v.toLocaleString(undefined, {
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  });
+}
+
 function fmt(v, domain) {
   if (!isFinite(v)) return '--';
   const a = Math.abs(v);
@@ -353,7 +371,18 @@ const S = {
   view: 'cube',
   ramp: SPEC.defaultRamp,
   t: 0,
-  isolated: false,
+  // How much of the stack is standing at step t.
+  //
+  //   build  steps 0..t, with t on top. The default, and the one that
+  //          answers the question the altitude axis poses: a slice in the
+  //          middle of a finished stack is behind every later slice, so
+  //          scrubbing to it shows you the ones above it instead. Letting
+  //          the volume accrete puts the step in focus at the top where
+  //          nothing can occlude it, and makes playback read as the storm
+  //          arriving rather than as a highlight moving through a solid.
+  //   one    only step t.
+  //   all    the finished volume, with t picked out.
+  stackMode: 'build',
   playing: false,
   fps: 4,
   threshold: CUBES.length ? CUBES[0].threshold : 0,
@@ -507,7 +536,7 @@ function pointLayers(rec, range, faded, idSuffix) {
   })];
 }
 
-function rasterSlices(faded, idSuffix) {
+function rasterSlices(faded, idSuffix, from, to) {
   const c = cube();
   if (!c.raster) return [];
   const spec = Object.assign({}, c.raster, {
@@ -516,12 +545,11 @@ function rasterSlices(faded, idSuffix) {
   });
   // The cube's raster shares the model's codes layout, so the cache key
   // has to include the step, which rasterImage already does.
-  if (idSuffix === 'now') {
-    return [rasterLayer(spec, S.t, `${c.id}-ras-now`, altitude(S.t), false)];
-  }
+  const lo = from === undefined ? 0 : from;
+  const hi = to === undefined ? nTimes() - 1 : to;
   const out = [];
-  for (let t = 0; t < nTimes(); t++) {
-    out.push(rasterLayer(spec, t, `${c.id}-ras-${t}`, altitude(t), faded));
+  for (let t = lo; t <= hi; t++) {
+    out.push(rasterLayer(spec, t, `${c.id}-ras-${idSuffix}-${t}`, altitude(t), faded));
   }
   return out;
 }
@@ -567,8 +595,7 @@ function buildCubeLayers() {
   };
   // A flat map is one step by definition: stacking is what the third
   // dimension was for.
-  const focus = S.view === 'flat' || S.isolated || S.playing;
-  const full = [0, 0];
+  const mode = S.view === 'flat' ? 'one' : S.stackMode;
   const kinds = [];
   if (wants.hex) kinds.push(['hex', records(), hexLayers]);
   if (wants.net) {
@@ -578,22 +605,29 @@ function buildCubeLayers() {
   if (wants.ras) {
     // A raster is a texture, not a record list, so it does not go through
     // the record machinery the vector kinds share.
-    if (S.view === 'flat') out.push(...rasterSlices(false, 'now'));
-    else {
-      out.push(...rasterSlices(true, 'ctx'));
-      if (focus) out.push(...rasterSlices(false, 'now'));
+    if (mode === 'one') out.push(...rasterSlices(false, 'now', S.t, S.t));
+    else if (mode === 'build') {
+      if (S.t > 0) out.push(...rasterSlices(true, 'ctx', 0, S.t - 1));
+      out.push(...rasterSlices(false, 'now', S.t, S.t));
+    } else {
+      out.push(...rasterSlices(true, 'ctx', 0, T - 1));
+      out.push(...rasterSlices(false, 'now', S.t, S.t));
     }
   }
   for (const [, rec, make] of kinds) {
     if (!rec) continue;
-    if (S.view === 'flat') {
-      out.push(...make(rec, [rec.offsets[S.t], rec.offsets[S.t + 1]], false, 'now'));
-    } else if (focus) {
-      out.push(...make(rec, [0, rec.cell.length], true, 'ctx'));
-      out.push(...make(rec, [rec.offsets[S.t], rec.offsets[S.t + 1]], false, 'now'));
+    const here = [rec.offsets[S.t], rec.offsets[S.t + 1]];
+    if (mode === 'one') {
+      out.push(...make(rec, here, false, 'now'));
+    } else if (mode === 'build') {
+      // Everything up to and including now, and nothing after it. The
+      // order matters: context first, so the step in focus is drawn last
+      // and wins the pick where they overlap.
+      if (here[0] > 0) out.push(...make(rec, [0, here[0]], true, 'ctx'));
+      out.push(...make(rec, here, false, 'now'));
     } else {
-      out.push(...make(rec, [0, rec.cell.length], false, 'all'));
-      full[1] = rec.cell.length;
+      out.push(...make(rec, [0, rec.cell.length], true, 'ctx'));
+      out.push(...make(rec, here, false, 'now'));
     }
   }
   return out;
@@ -919,6 +953,79 @@ function activity() {
   return out;
 }
 
+// What the stack has accumulated by each step.
+//
+// The volume is a picture of a quantity nobody can read off it: thirteen
+// translucent slices do not add up by eye, and the one number an operator
+// wants from a storm - how much has landed so far - is exactly the one the
+// geometry hides. Summed over the drawn cells, so it answers for what is on
+// screen rather than for the whole array, and reported as a share of the
+// final total so "we are two thirds of the way through this" is readable
+// without knowing the units.
+const CUMULATIVE = {};
+function cumulative() {
+  const c = cube();
+  const key = `${c.id}/${level().resolution}/${thresholdCode()}/${S.geometry}`;
+  if (CUMULATIVE[key]) return CUMULATIVE[key];
+  const rec = S.geometry === 'network' ? netRecords('segment') : records();
+  const T = nTimes();
+  const per = new Float64Array(T);
+  if (rec) {
+    for (let t = 0; t < T; t++) {
+      let sum = 0;
+      for (let i = rec.offsets[t]; i < rec.offsets[t + 1]; i++) {
+        sum += decode(rec.code[i], c.domain);
+      }
+      per[t] = sum;
+    }
+  }
+  const cum = new Float64Array(T);
+  let running = 0;
+  for (let t = 0; t < T; t++) { running += per[t]; cum[t] = running; }
+  const out = {per, cum, total: running || 1e-9};
+  CUMULATIVE[key] = out;
+  return out;
+}
+
+function renderCumulative() {
+  const host = document.getElementById('cumulative');
+  const label = document.getElementById('cum-val');
+  if (!host) return;
+  const c = cube();
+  const {cum, total} = cumulative();
+  const T = cum.length;
+  const W = 240, H = 34, PAD = 2;
+  const x = i => (T === 1 ? W / 2 : (i / (T - 1)) * W);
+  const y = v => H - PAD - (v / total) * (H - 2 * PAD);
+
+  // Drawn only as far as the stack stands, so the chart accretes with it.
+  const upto = S.stackMode === 'all' ? T - 1 : S.t;
+  let line = '', area = `M0 ${H} `;
+  for (let i = 0; i <= upto; i++) {
+    line += (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(cum[i]).toFixed(1) + ' ';
+    area += `L${x(i).toFixed(1)} ${y(cum[i]).toFixed(1)} `;
+  }
+  area += `L${x(upto).toFixed(1)} ${H} Z`;
+  const ghost = `M${x(0).toFixed(1)} ${y(cum[0]).toFixed(1)} ` +
+    Array.from({length: T}, (_, i) => `L${x(i).toFixed(1)} ${y(cum[i]).toFixed(1)}`).join(' ');
+
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img">
+    <path d="${ghost}" fill="none" stroke="${SPEC.muted}" stroke-width="1"
+          stroke-dasharray="2 3" opacity=".55" vector-effect="non-scaling-stroke"/>
+    <path d="${area}" fill="${SPEC.accent}" opacity=".18"/>
+    <path d="${line}" fill="none" stroke="${SPEC.accent}" stroke-width="1.8"
+          stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    <circle cx="${x(upto).toFixed(1)}" cy="${y(cum[upto]).toFixed(1)}" r="2.8"
+            fill="${SPEC.accent}"/>
+  </svg>`;
+  if (label) {
+    const share = cum[upto] / total;
+    label.textContent = `${fmtTotal(cum[upto])}${c.unit ? ' ' + c.unit : ''} accumulated · ` +
+      `${(share * 100).toFixed(0)}% of the window` +
+      (S.geometry === 'network' ? ' · over spans' : ' · over drawn cells');
+  }
+}
+
 function renderTimeline() {
   const host = document.getElementById('timeline');
   if (!host) return;
@@ -928,7 +1035,8 @@ function renderTimeline() {
   const bars = [];
   for (let t = 0; t < T; t++) {
     const h = Math.max(2, (share[t] / peak) * 100);
-    const on = (S.isolated || S.playing) ? t === S.t : true;
+    const on = S.stackMode === 'all' ? true
+             : S.stackMode === 'one' ? t === S.t : t <= S.t;
     bars.push(
       `<span class="bar${t === S.t ? ' now' : ''}" data-step="${t}" ` +
       `title="${cube().times[t]} · ${(share[t] * 100).toFixed(1)}% of cells above the floor" ` +
@@ -1186,7 +1294,7 @@ function tick() {
 function setPlaying(on) {
   S.playing = on;
   const stackBtn = document.getElementById('stack');
-  if (stackBtn) stackBtn.setAttribute('aria-pressed', String(!(S.isolated || on)));
+  syncStackButtons();
   const btn = document.getElementById('play');
   if (btn) {
     btn.textContent = on ? '\u23f8' : '\u25b6';
@@ -1198,8 +1306,14 @@ function setPlaying(on) {
   if (!on) writeHash();
 }
 
+function syncStackButtons() {
+  document.querySelectorAll('#stack button').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.stack === S.stackMode)));
+}
+
 function syncTime() {
   renderTimeline();
+  renderCumulative();
   const slider = document.getElementById('time');
   const label = document.getElementById('step');
   if (slider) {
@@ -1210,9 +1324,11 @@ function syncTime() {
     slider.value = String(S.t);
   }
   if (label) {
-    label.textContent = (S.isolated || S.playing)
-      ? cube().times[S.t]
-      : cube().times[S.t] + ' · all ' + nTimes();
+    label.textContent = S.stackMode === 'all'
+      ? cube().times[S.t] + ' · all ' + nTimes()
+      : S.stackMode === 'one'
+        ? cube().times[S.t]
+        : cube().times[S.t] + ' · ' + (S.t + 1) + ' of ' + nTimes();
   }
 }
 
@@ -1286,8 +1402,8 @@ function syncLegend() {
 }
 
 function syncAll() {
-  syncWhat(); syncLevel(); syncTime(); syncThreshold(); syncLegend();
-  renderTimeline(); renderReadout(); draw();
+  syncWhat(); syncLevel(); syncStackButtons(); syncTime(); syncThreshold(); syncLegend();
+  renderTimeline(); renderCumulative(); renderReadout(); draw();
   writeHash();
 }
 
@@ -1297,7 +1413,7 @@ function syncAll() {
 function writeHash() {
   if (hashLock) return;
   const p = [S.model, S.level, S.geometry, S.ramp, S.t,
-             S.isolated ? 1 : 0, Math.round(S.threshold * 1000), S.view];
+             S.stackMode, Math.round(S.threshold * 1000), S.view];
   const next = '#' + p.join(',');
   if (location.hash !== next) history.replaceState(null, '', next);
 }
@@ -1314,7 +1430,10 @@ function readHash() {
   if (['hex', 'network', 'both', 'raster'].includes(p[2])) S.geometry = p[2];
   if (RAMPS[p[3]]) S.ramp = p[3];
   S.t = Math.min(Math.max(Number(p[4]) || 0, 0), nTimes() - 1);
-  S.isolated = p[5] === '1';
+  // Links written before the third mode existed carry 1 for isolated and
+  // 0 for the finished stack. They still have to land somewhere sensible.
+  S.stackMode = ['build', 'one', 'all'].includes(p[5]) ? p[5]
+              : p[5] === '1' ? 'one' : 'all';
   S.threshold = Math.min(Math.max((Number(p[6]) || 0) / 1000, 0), 1);
   if (S.geometry === 'raster' && !cube().raster) S.geometry = 'hex';
   if ((S.geometry === 'network' || S.geometry === 'both') && !cube().network) {
@@ -1435,7 +1554,6 @@ function resetView() {
     time.max = String(nTimes() - 1);
     time.addEventListener('input', () => {
       S.t = Number(time.value);
-      if (!S.isolated) { S.isolated = true; syncStack(); }
       setPlaying(false);
       syncTime(); draw(); renderReadout(); writeHash();
     });
@@ -1448,16 +1566,13 @@ function resetView() {
     document.getElementById('speed-val').textContent = S.fps + ' steps/s';
     if (S.playing) setPlaying(true);
   });
-  function syncStack() {
-    const b = document.getElementById('stack');
-    // Playback shows one step whether or not the stack flag is set, so the
-    // control reports what is on screen rather than what the flag says.
-    if (b) b.setAttribute('aria-pressed', String(!(S.isolated || S.playing)));
-  }
-  const stack = document.getElementById('stack');
-  if (stack) stack.addEventListener('click', () => {
-    S.isolated = !S.isolated; syncStack(); syncTime(); draw(); writeHash();
-  });
+  function syncStack() { syncStackButtons(); }
+  document.querySelectorAll('#stack button').forEach(b =>
+    b.addEventListener('click', () => {
+      S.stackMode = b.dataset.stack;
+      syncStackButtons(); syncTime(); renderTimeline(); renderCumulative();
+      draw(); writeHash();
+    }));
   syncStack();
 
   const strip = document.getElementById('timeline');
@@ -1466,7 +1581,6 @@ function resetView() {
     if (!bar) return;
     setPlaying(false);
     S.t = Number(bar.dataset.step);
-    if (!S.isolated) { S.isolated = true; syncStack(); }
     syncTime(); draw(); renderReadout(); writeHash();
   });
 
@@ -1499,8 +1613,7 @@ function resetView() {
       b.setAttribute('aria-pressed', String(b.dataset.geometry === S.geometry)));
     document.querySelectorAll('#view button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.view === S.view)));
-    if (basemap) basemap.value = basemap.value;
-    syncStack();
+    syncStackButtons();
   }
   syncAll();
   renderScale(VIEW);
@@ -1885,9 +1998,17 @@ def _controls_html(layers: list[Layer]) -> str:
         '<div id="timeline" title="share of cells above the floor, by step"></div>'
         '<div class="transport">'
         '<button id="play" aria-label="play">&#9654;</button>'
-        '<button id="stack" aria-pressed="true" '
-        'style="width:auto;padding:0 9px;font-size:11px">stack</button>'
         '<span class="step" id="step"></span></div>'
+        '<div class="seg" id="stack" role="group" aria-label="how much of the stack">'
+        '<button data-stack="build" aria-pressed="true">build up</button>'
+        '<button data-stack="one" aria-pressed="false">one step</button>'
+        '<button data-stack="all" aria-pressed="false">all</button>'
+        "</div>"
+        '<p class="hint">Building up puts the step in focus on top of the stack, '
+        "where nothing is drawn above it. A slice in the middle of a finished "
+        "volume is behind every later one.</p>"
+        '<div id="cumulative" title="accumulated to this step"></div>'
+        '<p class="hint" id="cum-val"></p>'
         '<input type="range" id="time" min="0" value="0" step="1" aria-label="time step">'
         '<input type="range" id="speed" min="1" max="16" value="4" step="1" '
         'aria-label="playback speed">'
