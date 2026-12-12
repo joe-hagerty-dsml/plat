@@ -71,7 +71,36 @@ VIEWER_BASEMAPS = {
         "light": "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
         "dark": "https://basemaps.cartocdn.com/gl/voyager-gl-style/style.json",
     },
-    "none": {"light": None, "dark": None},
+    # Not None. Handing deck.gl a null style after the map exists does not
+    # tear the basemap down - it keeps the one it has - so "none" silently
+    # did nothing on switch while working at construction. A real empty
+    # style with one background layer removes the reference and paints the
+    # page's own surface, which also makes the choice look deliberate
+    # rather than broken.
+    "none": {
+        "light": {
+            "version": 8,
+            "sources": {},
+            "layers": [
+                {
+                    "id": "background",
+                    "type": "background",
+                    "paint": {"background-color": SURFACE["light"]},
+                }
+            ],
+        },
+        "dark": {
+            "version": 8,
+            "sources": {},
+            "layers": [
+                {
+                    "id": "background",
+                    "type": "background",
+                    "paint": {"background-color": SURFACE["dark"]},
+                }
+            ],
+        },
+    },
 }
 
 _TEMPLATE = """<!doctype html>
@@ -735,7 +764,14 @@ const DECK = new deck.DeckGL({
   controller: true,
   layers: [],
   onClick: info => { onPick(info); },
-  onViewStateChange: ({viewState}) => { renderScale(viewState); },
+  onViewStateChange: ({viewState}) => {
+    // Remembered, not just measured. Changing the basemap re-seats
+    // maplibre and deck re-applies initialViewState, so without this the
+    // reader's pan and zoom are thrown away every time they change what is
+    // underneath the data.
+    VIEW = viewState;
+    renderScale(viewState);
+  },
   onHover: info => {
     const el = document.getElementById('coords');
     if (!el) return;
@@ -1214,6 +1250,24 @@ function syncThreshold() {
                     `${rec.cell.length.toLocaleString()} of ${total.toLocaleString()} drawn`;
 }
 
+// A raster page has a baked legend in the markup, so recoloring the map
+// without recoloring it would leave the reader decoding against the wrong
+// scale - which is worse than having no chooser at all.
+function syncStaticLegend() {
+  const panel = document.getElementById('legend');
+  if (!panel) return;
+  const spec = SPEC.layers.find(l => l.kind === 'raster');
+  if (!spec) return;
+  const l = lutFor(S.ramp);
+  panel.querySelectorAll('.row').forEach((row, i, rows) => {
+    const frac = (rows.length - 1 - i) / Math.max(rows.length - 1, 1);
+    const code = 1 + Math.round(frac * (QUANT - 1));
+    const hex = '#' + [0, 1, 2].map(k => l[code * 3 + k].toString(16).padStart(2, '0')).join('');
+    const sw = row.querySelector('.sw');
+    if (sw) sw.style.background = hex;
+  });
+}
+
 function syncLegend() {
   const box = document.getElementById('legend-rows');
   if (!box) return;
@@ -1281,7 +1335,28 @@ function resetView() {
 }
 
 (function wire() {
-  if (!CUBES.length) { draw(); return; }
+  // Basemap and ramp are map furniture, not cube furniture, so they are
+  // wired before the early return for a page that has no time axis.
+  const basemapSel = document.getElementById('basemap');
+  if (basemapSel) basemapSel.addEventListener('change', () => {
+    DECK.setProps({
+      mapStyle: SPEC.basemaps[basemapSel.value] || null,
+      initialViewState: Object.assign({}, VIEW, {transitionDuration: 0}),
+    });
+    // maplibre repaints asynchronously; the scale bar is ours to keep.
+    renderScale(VIEW);
+  });
+  const rampSel = document.getElementById('ramp');
+  if (!CUBES.length) {
+    if (rampSel) rampSel.addEventListener('change', () => {
+      S.ramp = rampSel.value;
+      syncStaticLegend();
+      draw();
+    });
+    draw();
+    renderScale(VIEW);
+    return;
+  }
   // A pinned feature is a question the reader asked - "what is happening
   // here" - and most controls do not invalidate it. Dropping it on every
   // change made the readout feel like it was fighting the panel, so it is
@@ -1353,10 +1428,7 @@ function resetView() {
   document.querySelectorAll('#view button').forEach(b =>
     b.addEventListener('click', () => setView(b.dataset.view)));
 
-  const basemap = document.getElementById('basemap');
-  if (basemap) basemap.addEventListener('change', () => {
-    DECK.setProps({mapStyle: SPEC.basemaps[basemap.value] || null});
-  });
+  const basemap = basemapSel;
 
   const time = document.getElementById('time');
   if (time) {
@@ -1733,7 +1805,32 @@ def _controls_html(layers: list[Layer]) -> str:
     """
     cubes = [lay for lay in layers if isinstance(lay, CubeLayer)]
     if not cubes:
-        return ""
+        # No time axis, but a basemap is not a cube feature. A map with no
+        # way to change what is underneath it forces the author's choice of
+        # reference on every reader, and the reference is half of what a
+        # shaded field gets judged against.
+        rasters = [lay for lay in layers if isinstance(lay, RasterLayer)]
+        shaded = [lay for lay in layers if isinstance(lay, (HexLayer, RasterLayer))]
+        # A ramp chooser is only offered where it would work on everything
+        # shaded. HexLayer ships colors already applied, so on a mixed page
+        # the control would silently recolor half the map.
+        ramp_group = ""
+        if rasters and len(rasters) == len(shaded):
+            options = "".join(f'<option value="{n}">{n}</option>' for n in _RAMP_NAMES)
+            ramp_group = (
+                '<div class="grp"><label for="ramp">color</label>'
+                f'<select id="ramp">{options}</select></div>'
+            )
+        return (
+            '<div class="plat-panel" id="controls">'
+            "<h2>map</h2>" + ramp_group + '<div class="grp">'
+            '<label for="basemap">basemap</label>'
+            '<select id="basemap">'
+            '<option value="muted">muted</option>'
+            '<option value="detailed">detailed</option>'
+            '<option value="none">none</option>'
+            "</select></div></div>"
+        )
     models = "".join(f'<option value="{i}">{c.name}</option>' for i, c in enumerate(cubes))
     model_group = (
         f'<div class="grp"><label for="model">model</label>'
