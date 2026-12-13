@@ -356,6 +356,14 @@ let hashLock = false;
 
 // ---------------------------------------------------------------- state
 const CUBES = SPEC.layers.filter(s => s.kind === 'cube');
+// Geometry and identity live once in SPEC.networks; a model carries its
+// values and a reference. Merged by reference rather than copied, so six
+// models share one set of routes rather than six.
+CUBES.forEach(c => {
+  if (c.network && c.network.ref && SPEC.networks[c.network.ref]) {
+    Object.assign(c.network, SPEC.networks[c.network.ref]);
+  }
+});
 const STATIC = SPEC.layers.filter(s => s.kind !== 'cube');
 const S = {
   model: 0,
@@ -906,8 +914,11 @@ function labelFor(kind, el) {
   if (!CUBES.length) return '';
   const c = cube();
   if (kind === 'hex') return `${level().cells[el]} · r${level().resolution}`;
-  if (kind === 'pt') return `structure ${el}`;
-  return `span ${el}`;
+  const net = c.network;
+  if (kind === 'pt') {
+    return (net && net.pointLabels && net.pointLabels[el]) || `structure ${el}`;
+  }
+  return (net && net.segmentLabels && net.segmentLabels[el]) || `span ${el}`;
 }
 
 // The series behind one element, for the readout. Reading it from the same
@@ -1704,7 +1715,11 @@ def _lean_degrees(cube_layers: list[Layer], pitch: float) -> float:
     return tallest * math.tan(math.radians(pitch)) / 111_320.0
 
 
-def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+def _layer_spec(
+    layer: Layer,
+    grids: dict[str, dict[str, Any]] | None = None,
+    networks: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     base = {
         "id": _slug(layer.name),
         "name": layer.name,
@@ -1806,15 +1821,46 @@ def _layer_spec(layer: Layer, grids: dict[str, dict[str, Any]] | None = None) ->
                     ),
                     "miss": int(miss),
                 }
-            network = {
+            # Geometry, identity and the cell lookup belong to the network,
+            # not to the model drawn on it. Six models over one circuit were
+            # shipping six copies of the routes, the labels and the
+            # containing-cell maps - 637 KB of a 1.73 MB page, against
+            # 109 KB of actual values. Interned by digest, like the grids.
+            shared = {
                 "nPoints": net.n_points,
                 "nSegments": net.n_segments,
                 "pointLon": encode(net.point_lon.astype("float32"), "float32"),
                 "pointLat": encode(net.point_lat.astype("float32"), "float32"),
-                "pointCodes": encode(quantize(net.point_values, domain).ravel(), "uint8"),
                 "segments": [s.tolist() for s in net.segments],
-                "segmentCodes": encode(quantize(net.segment_values, domain).ravel(), "uint8"),
+                "pointLabels": None
+                if net.point_labels is None
+                else [str(x) for x in net.point_labels],
+                "segmentLabels": None
+                if net.segment_labels is None
+                else [str(x) for x in net.segment_labels],
                 "containing": containing,
+            }
+            registry_n = networks if networks is not None else {}
+            nkey = hashlib.sha1(
+                json.dumps(
+                    [
+                        shared["nPoints"],
+                        shared["nSegments"],
+                        shared["pointLon"]["b64"],
+                        shared["pointLat"]["b64"],
+                        shared["pointLabels"],
+                        shared["segmentLabels"],
+                    ],
+                    separators=(",", ":"),
+                ).encode()
+            ).hexdigest()[:16]
+            registry_n.setdefault(nkey, shared)
+            network = {
+                "ref": nkey,
+                "nPoints": net.n_points,
+                "nSegments": net.n_segments,
+                "pointCodes": encode(quantize(net.point_values, domain).ravel(), "uint8"),
+                "segmentCodes": encode(quantize(net.segment_values, domain).ravel(), "uint8"),
             }
         raster = None
         if layer.raster is not None:
@@ -2080,10 +2126,12 @@ def render(
     style = BASEMAPS[mode] if basemap == "auto" else BASEMAPS.get(basemap, basemap)
 
     grids: dict[str, dict[str, Any]] = {}
+    networks: dict[str, dict[str, Any]] = {}
     cube_layers = [lay for lay in layers if isinstance(lay, CubeLayer)]
     spec = {
-        "layers": [_layer_spec(layer, grids) for layer in layers],
+        "layers": [_layer_spec(layer, grids, networks) for layer in layers],
         "grids": grids,
+        "networks": networks,
         # A cube seen from overhead is just a map, so tilt when one is present.
         "view": _view_state(
             bounds,

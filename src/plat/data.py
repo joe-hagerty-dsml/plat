@@ -478,6 +478,15 @@ class NetworkCubeFrame:
     segments: list[np.ndarray]
     segment_values: np.ndarray
     times: np.ndarray
+    point_labels: np.ndarray | None = None
+    """What each point *is*, if the caller knows.
+
+    "structure 41" is an index into an array. "STR-0042 · angle pole" is
+    an asset, and the difference decides whether a reader can act on what
+    the map says. Optional, because a frame built from a bare coordinate
+    list has nothing truthful to put here."""
+    segment_labels: np.ndarray | None = None
+
 
     def __post_init__(self) -> None:
         self.point_lon = np.asarray(self.point_lon, dtype=float).ravel()
@@ -502,6 +511,18 @@ class NetworkCubeFrame:
                     f"{label} must be (len(times), {width}): got {values.shape} "
                     f"against ({self.times.size}, {width})"
                 )
+        for name, labels, width in (
+            ("point_labels", self.point_labels, self.point_lon.size),
+            ("segment_labels", self.segment_labels, len(self.segments)),
+        ):
+            if labels is None:
+                continue
+            arr = np.asarray([str(x) for x in np.asarray(labels).ravel()], dtype=object)
+            if arr.size != width:
+                raise ValueError(
+                    f"{name} must have one entry per feature: {arr.size} against {width}"
+                )
+            setattr(self, name, arr)
         for i, seg in enumerate(self.segments):
             if seg.ndim != 2 or seg.shape[1] != 2 or len(seg) < 2:
                 raise ValueError(
