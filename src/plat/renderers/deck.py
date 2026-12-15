@@ -978,7 +978,20 @@ function cumulative() {
   const c = cube();
   const key = `${c.id}/${level().resolution}/${thresholdCode()}/${S.geometry}`;
   if (CUMULATIVE[key]) return CUMULATIVE[key];
-  const rec = S.geometry === 'network' ? netRecords('segment') : records();
+  // In the network view, sum over whichever asset kind this model can
+  // actually reach. Frost heave reaches towers and not conductors, so
+  // summing spans reported "0% of the window" for a model that was in
+  // fact running everywhere it applies.
+  let rec = records(), over = 'drawn cells';
+  if (S.geometry === 'network') {
+    const spans = netRecords('segment');
+    const pts = netRecords('point');
+    const spanHas = spans && spans.cell.length > 0;
+    rec = spanHas ? spans : pts;
+    over = spanHas ? 'spans' : 'structures';
+  } else if (S.geometry === 'raster') {
+    over = 'drawn cells';
+  }
   const T = nTimes();
   const per = new Float64Array(T);
   if (rec) {
@@ -993,7 +1006,7 @@ function cumulative() {
   const cum = new Float64Array(T);
   let running = 0;
   for (let t = 0; t < T; t++) { running += per[t]; cum[t] = running; }
-  const out = {per, cum, total: running || 1e-9};
+  const out = {per, cum, total: running || 1e-9, over};
   CUMULATIVE[key] = out;
   return out;
 }
@@ -1003,7 +1016,7 @@ function renderCumulative() {
   const label = document.getElementById('cum-val');
   if (!host) return;
   const c = cube();
-  const {cum, total} = cumulative();
+  const {cum, total, over} = cumulative();
   const T = cum.length;
   const W = 240, H = 34, PAD = 2;
   const x = i => (T === 1 ? W / 2 : (i / (T - 1)) * W);
@@ -1032,8 +1045,7 @@ function renderCumulative() {
   if (label) {
     const share = cum[upto] / total;
     label.textContent = `${fmtTotal(cum[upto])}${c.unit ? ' ' + c.unit : ''} accumulated · ` +
-      `${(share * 100).toFixed(0)}% of the window` +
-      (S.geometry === 'network' ? ' · over spans' : ' · over drawn cells');
+      `${(share * 100).toFixed(0)}% of the window · over ${over}`;
   }
 }
 
