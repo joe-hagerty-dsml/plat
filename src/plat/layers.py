@@ -238,18 +238,18 @@ class CubeLayer(Layer):
     resolutions: tuple[int, ...] = ()
     coarsen_how: str = "max"
     network: NetworkCubeFrame | None = None
-    corridor: CubeFrame | None = None
-    """The same model on cells that follow a line - a corridor snapped to
-    the asset rather than a grid laid over the country.
+    corridors: dict[int, CubeFrame] = field(default_factory=dict)
+    """Cells that follow a line, keyed by H3 resolution.
 
-    A national grid has to be coarse enough to cover a country. A corridor
-    covers a few per cent of it, so it can be an order of magnitude finer
-    for the same page: the cells that matter are the ones the conductor
-    passes through and their immediate neighbors, and everything else is
-    detail nobody is going to inspect.
+    A grid has to be coarse enough to cover whatever it covers, and over a
+    country most of that has no asset in it. A corridor covers a few per
+    cent, so the same page affords it an order of magnitude finer - and
+    because it is offered at every resolution the grid is, snapping to the
+    line is a toggle rather than a different map.
 
-    Supplied rather than derived, because which cells a line touches is a
-    question about the line, not about the grid."""
+    Supplied rather than derived: which cells a line touches is a question
+    about the line, not about the grid.
+    """
     raster: RasterFrame | None = None
     """The same model on a regular grid, as pixels.
 
@@ -281,18 +281,19 @@ class CubeLayer(Layer):
             self.scale = sequential((lo, hi))
         if self.coarsen_how not in ("max", "mean"):
             raise ValueError(f"coarsen_how must be 'max' or 'mean', got {self.coarsen_how!r}")
-        if self.corridor is not None:
-            mine = [str(t) for t in self.frame.times]
-            theirs = [str(t) for t in self.corridor.times]
-            if theirs != mine:
+        mine = [str(t) for t in self.frame.times]
+        for res, cf in (self.corridors or {}).items():
+            if [str(t) for t in cf.times] != mine:
                 raise ValueError(
-                    "the corridor and the grid must share a time axis, or switching "
-                    f"between them compares different moments: {len(theirs)} steps "
-                    f"against {len(mine)}"
+                    f"the r{res} corridor and the grid must share a time axis, or "
+                    "switching between them compares different moments"
                 )
-            own = sorted(self.corridor.resolutions)
-            if len(own) != 1:
-                raise ValueError(f"a corridor must be one resolution, got {own}")
+            own = sorted(cf.resolutions)
+            if own != [res]:
+                raise ValueError(
+                    f"corridor keyed r{res} holds cells at {own}; the key is the "
+                    "resolution and has to be the truth about the cells"
+                )
         if self.raster is not None:
             if not self.raster.is_temporal:
                 raise ValueError(
@@ -384,12 +385,7 @@ class CubeLayer(Layer):
                 "points": self.network.n_points,
                 "segments": self.network.n_segments,
             },
-            "corridor": None
-            if self.corridor is None
-            else {
-                "cells": self.corridor.n_cells,
-                "resolution": sorted(self.corridor.resolutions)[0],
-            },
+            "corridors": {int(r): cf.n_cells for r, cf in sorted((self.corridors or {}).items())},
             "raster": None
             if self.raster is None
             else {

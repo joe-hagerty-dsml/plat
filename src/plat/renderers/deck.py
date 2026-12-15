@@ -355,9 +355,7 @@ let setGeometryExternal = () => {};
 let hashLock = false;
 
 function nativeLevel(c) {
-  let idx = 0;
-  c.levels.forEach((l, i) => { if (l.kind !== 'corridor') idx = i; });
-  return idx;
+  return Math.max(0, c.levels.length - 1);
 }
 
 // ---------------------------------------------------------------- state
@@ -378,6 +376,10 @@ const S = {
   // the reader has not asked yet, and a corridor - which is appended after
   // the resolution ladder - answers a different question entirely.
   level: CUBES.length ? nativeLevel(CUBES[0]) : 0,
+  // Snap the cells to the line. Not a resolution and not a geometry: the
+  // same model at the same granularity, over the cells the conductor
+  // passes through instead of over every cell in the country.
+  snap: false,
   geometry: 'hex',
   // 'cube' stacks the steps in 3-D; 'flat' is an ordinary map of the step
   // in focus. A volume answers "when did this happen"; a flat map answers
@@ -404,10 +406,31 @@ const S = {
   pinned: null,
 };
 function cube() { return CUBES[S.model]; }
+// Grid cells, or the corridor's, depending on the toggle. Indexed the
+// same way so every control downstream is unchanged.
+function activeLevels() {
+  const c = cube();
+  const corr = c.corridorLevels || [];
+  return S.snap && corr.length ? corr : c.levels;
+}
+
+function rawLevel() {
+  const list = activeLevels();
+  return list[Math.min(S.level, list.length - 1)];
+}
+
+// Cache key for the cell set in view. A corridor and a grid can share a
+// resolution while being different sets of cells, so anything cached per
+// level has to key on the geometry, not the number on the dropdown.
+function levelKey() {
+  const r = rawLevel();
+  return r.grid || r.resolution;
+}
+
 function level() {
   // A level carries its values; its geometry lives once in SPEC.grids and
   // is shared by every model drawn on the same cells.
-  const lv = cube().levels[S.level];
+  const lv = rawLevel();
   return lv.grid ? Object.assign({}, SPEC.grids[lv.grid], lv) : lv;
 }
 function nTimes() { return cube().times.length; }
@@ -427,9 +450,12 @@ function thresholdCode() {
 const RECORD_CACHE = {};
 function records() {
   const lv = level();
-  const key = `${cube().id}/${lv.resolution}/${thresholdCode()}`;
+  const raw = rawLevel();
+  // Keyed by the geometry digest, not the resolution: a corridor and a grid
+  // meet at the same r7 but are different cell sets, and serving one set's
+  // records against the other's geometry indexes past the end of it.
+  const key = `${cube().id}/${levelKey()}/${thresholdCode()}`;
   if (RECORD_CACHE[key]) return RECORD_CACHE[key];
-  const raw = cube().levels[S.level];
   const codes = raw.codesArray || (raw.codesArray = unpack(raw.codes));
   const n = lv.nCells, T = cube().times.length, cut = thresholdCode();
   const cellIdx = [], timeIdx = [], code = [];
@@ -494,7 +520,7 @@ function colorOf(code, faded) {
 
 function hexLayers(rec, range, faded, idSuffix) {
   const lv = level();
-  const grid = SPEC.grids[cube().levels[S.level].grid];
+  const grid = SPEC.grids[rawLevel().grid];
   const rings = grid.ringsArray || (grid.ringsArray = unpack(grid.rings));
   const stride = grid.ringLength * 2;
   const [from, to] = range;
@@ -935,7 +961,7 @@ function seriesFor(kind, el) {
   const c = cube(), T = c.times.length;
   let arr, n;
   if (kind === 'hex') {
-    const raw = cube().levels[S.level];
+    const raw = rawLevel();
     arr = raw.codesArray || (raw.codesArray = unpack(raw.codes));
     n = raw.nCells;
   } else if (kind === 'pt') {
@@ -960,7 +986,7 @@ function seriesFor(kind, el) {
 // which steps are worth looking at, before you look at any of them.
 const ACTIVITY = {};
 function activity() {
-  const key = `${cube().id}/${level().resolution}/${thresholdCode()}`;
+  const key = `${cube().id}/${levelKey()}/${thresholdCode()}`;
   if (ACTIVITY[key]) return ACTIVITY[key];
   const rec = records(), T = nTimes(), n = level().nCells;
   const counts = new Float64Array(T);
@@ -983,7 +1009,7 @@ function activity() {
 const CUMULATIVE = {};
 function cumulative() {
   const c = cube();
-  const key = `${c.id}/${level().resolution}/${thresholdCode()}/${S.geometry}`;
+  const key = `${c.id}/${levelKey()}/${thresholdCode()}/${S.geometry}`;
   if (CUMULATIVE[key]) return CUMULATIVE[key];
   // In the network view, sum over whichever asset kind this model can
   // actually reach. Frost heave reaches towers and not conductors, so
@@ -1121,7 +1147,7 @@ function dossier(kind, element) {
   // the two is the aggregation, per feature, rather than as a claim.
   let grid = null;
   if (kind !== 'hex' && c.network && c.network.containing) {
-    const map = c.network.containing[String(level().resolution)];
+    const map = c.network.containing[rawLevel().grid];
     if (map) {
       const which = kind === 'pt' ? map.points : map.segments;
       const idx = which.array || (which.array = unpack(which));
@@ -1151,9 +1177,9 @@ const WORST = {};
 function worstGap() {
   const c = cube();
   if (!c.network || !c.network.containing) return null;
-  const key = `${c.id}/${level().resolution}/${S.t}`;
+  const key = `${c.id}/${levelKey()}/${S.t}`;
   if (WORST[key] !== undefined) return WORST[key];
-  const map = c.network.containing[String(level().resolution)];
+  const map = c.network.containing[rawLevel().grid];
   if (!map) { WORST[key] = null; return null; }
   const idx = map.segments.array || (map.segments.array = unpack(map.segments));
   const spans = codesFor('sp');
@@ -1178,7 +1204,9 @@ function worstGap() {
 function codesFor(kind, modelIdx, levelIdx) {
   const c = modelIdx === undefined ? cube() : CUBES[modelIdx];
   if (kind === 'hex') {
-    const raw = c.levels[levelIdx === undefined ? S.level : levelIdx];
+    const list = (S.snap && c.corridorLevels && c.corridorLevels.length)
+      ? c.corridorLevels : c.levels;
+    const raw = list[Math.min(levelIdx === undefined ? S.level : levelIdx, list.length - 1)];
     return raw.codesArray || (raw.codesArray = unpack(raw.codes));
   }
   if (!c.network) return null;
@@ -1229,6 +1257,14 @@ function sparkline(series, domain) {
           stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
     ${dot}
   </svg>`;
+}
+
+// 1st, 2nd, 3rd, 4th - and 11th through 13th, which are the reason this
+// is a function rather than a lookup on the last digit.
+function ordinal(n) {
+  const t = n % 100;
+  if (t >= 11 && t <= 13) return `${n}th`;
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
 }
 
 function renderReadout() {
@@ -1286,7 +1322,8 @@ function renderReadout() {
     `<p class="sub">${c.name} · ${c.times[S.t]}</p>` +
     `<p class="now">${fmt(d.now, c.domain)}${unit}</p>` +
     `<p class="stats">` +
-    (pct === null ? '' : `<b>${pct}th percentile</b> of ${d.of.toLocaleString()} at this step · `) +
+    (pct === null ? '' :
+      `<b>${ordinal(pct)} percentile</b> of ${d.of.toLocaleString()} at this step · `) +
     `peak ${fmt(Math.max(...d.finite), c.domain)} on ${c.times[d.peakIdx]} · ` +
     `mean ${fmt(d.finite.reduce((a, b) => a + b, 0) / (d.finite.length || 1), c.domain)} · ` +
     `${d.aboveFloor} of ${d.series.length} steps above the floor</p>` +
@@ -1370,24 +1407,22 @@ function syncWhat() {
 function syncLevel() {
   const sel = document.getElementById('level');
   if (!sel) return;
-  const levels = cube().levels;
-  const lastGrid = levels.reduce((acc, l, i) => (l.kind === 'corridor' ? acc : i), 0);
+  const levels = activeLevels();
+  const lastGrid = levels.length - 1;
   sel.innerHTML = levels
-    .map((l, i) => {
-      const tag = l.kind === 'corridor' ? ' · corridor along the line'
-                : i === lastGrid ? ' · native' : '';
-      return `<option value="${i}">r${l.resolution} · ` +
-             `${l.nCells.toLocaleString()} cells${tag}</option>`;
-    }).join('');
+    .map((l, i) => `<option value="${i}">r${l.resolution} · ` +
+                   `${l.nCells.toLocaleString()} cells` +
+                   `${i === lastGrid && !S.snap ? ' · native' : ''}</option>`).join('');
+  S.level = Math.min(S.level, levels.length - 1);
   sel.value = String(S.level);
   const note = document.getElementById('coarse-note');
   if (note) {
-    const lv = levels[S.level];
-    if (lv.kind === 'corridor') {
+    if (S.snap) {
       note.textContent =
-        'Cells snapped to the conductor, three across. A corridor covers a ' +
-        'few per cent of the country, so it can be an order of magnitude ' +
-        'finer than a grid that has to cover all of it.';
+        'Cells snapped to the conductor, three across — ' +
+        `${levels[S.level].nCells.toLocaleString()} of them at this size. ` +
+        'A corridor covers a few per cent of the area, ' +
+        'which is why it reaches sizes a grid over the whole of it cannot.';
     } else if (S.level === lastGrid) {
       note.textContent = 'The resolution the model ran at. No aggregation.';
     } else {
@@ -1457,7 +1492,8 @@ function syncAll() {
 function writeHash() {
   if (hashLock) return;
   const p = [S.model, S.level, S.geometry, S.ramp, S.t,
-             S.stackMode, Math.round(S.threshold * 1000), S.view];
+             S.stackMode, Math.round(S.threshold * 1000), S.view,
+             S.snap ? 1 : 0];
   const next = '#' + p.join(',');
   if (location.hash !== next) history.replaceState(null, '', next);
 }
@@ -1484,6 +1520,8 @@ function readHash() {
     S.geometry = 'hex';
   }
   if (['cube', 'flat'].includes(p[7])) S.view = p[7];
+  S.snap = p[8] === '1' && !!(cube().corridorLevels || []).length;
+  S.level = Math.min(S.level, activeLevels().length - 1);
   return true;
 }
 
@@ -1538,8 +1576,8 @@ function resetView() {
   const model = document.getElementById('model');
   if (model) model.addEventListener('change', () => {
     S.model = Number(model.value);
-    S.level = Math.min(S.level, cube().levels.length - 1);
-    if (cube().levels[S.level] === undefined) S.level = nativeLevel(cube());
+    if (S.snap && !(cube().corridorLevels || []).length) S.snap = false;
+    S.level = Math.min(S.level, activeLevels().length - 1);
     S.t = Math.min(S.t, nTimes() - 1);
     // The models here share a grid and a network, so the same cell or span
     // under a different model is exactly the comparison worth keeping.
@@ -1550,6 +1588,23 @@ function resetView() {
     if (!ok) setGeometry('hex');
     syncAll();
   });
+  function setSnap(on) {
+    if (S.snap === on) return;
+    // Hold the cell size across the toggle where the other set has it, so
+    // snapping is a change of extent and not secretly a change of scale.
+    const want = (activeLevels()[S.level] || {}).resolution;
+    S.snap = on;
+    const list = activeLevels();
+    const match = list.findIndex(l => l.resolution === want);
+    S.level = match >= 0 ? match : Math.min(S.level, list.length - 1);
+    if (S.pinned && S.pinned.kind === 'hex') S.pinned = null;
+    document.querySelectorAll('#snap button').forEach(b =>
+      b.setAttribute('aria-pressed', String((b.dataset.snap === '1') === on)));
+    syncAll();
+  }
+  document.querySelectorAll('#snap button').forEach(b =>
+    b.addEventListener('click', () => setSnap(b.dataset.snap === '1')));
+
   const lvl = document.getElementById('level');
   if (lvl) lvl.addEventListener('change', () => {
     S.level = Number(lvl.value);
@@ -1658,6 +1713,8 @@ function resetView() {
       b.setAttribute('aria-pressed', String(b.dataset.geometry === S.geometry)));
     document.querySelectorAll('#view button').forEach(b =>
       b.setAttribute('aria-pressed', String(b.dataset.view === S.view)));
+    document.querySelectorAll('#snap button').forEach(b =>
+      b.setAttribute('aria-pressed', String((b.dataset.snap === '1') === S.snap)));
     syncStackButtons();
   }
   syncAll();
@@ -1814,28 +1871,24 @@ def _layer_spec(
                     "codes": encode(quantize(frame.values, domain).ravel(), "uint8"),
                 }
             )
-        # A corridor rides in the level list so the reader switches to it
-        # with the same control they use for resolution - it is, from the
-        # viewer's side, another way of asking "at what granularity".
-        if layer.corridor is not None:
-            cf = layer.corridor
+        corridor_levels = []
+        for res, cf in sorted((layer.corridors or {}).items()):
             ids = [str(c) for c in cf.cells]
             key = hashlib.sha1("\u0000".join(ids).encode()).hexdigest()[:16]
             if key not in registry:
                 rings = cf.boundaries()
                 registry[key] = {
-                    "resolution": sorted(cf.resolutions)[0],
+                    "resolution": int(res),
                     "nCells": int(cf.n_cells),
                     "cells": ids,
                     "rings": encode(rings.reshape(len(rings), -1), "float32"),
                     "ringLength": int(rings.shape[1]),
                 }
-            levels.append(
+            corridor_levels.append(
                 {
-                    "resolution": sorted(cf.resolutions)[0],
+                    "resolution": int(res),
                     "nCells": int(cf.n_cells),
                     "grid": key,
-                    "kind": "corridor",
                     "codes": encode(quantize(cf.values, domain).ravel(), "uint8"),
                 }
             )
@@ -1852,9 +1905,16 @@ def _layer_spec(
             # cell zero.
             mids = net.midpoints()
             containing = {}
-            for resolution, frame in layer.levels():
-                index = {str(c): i for i, c in enumerate(frame.cells)}
-                miss = frame.n_cells
+            # Keyed by the cell set rather than by resolution, because a
+            # corridor and a grid can share a resolution and hold entirely
+            # different cells - looking one up by "r8" would hand an asset
+            # an index into the wrong array.
+            cellsets = [(lv["grid"], lv["resolution"]) for lv in levels + corridor_levels]
+            for key, resolution in cellsets:
+                if key in containing:
+                    continue
+                index = {c: i for i, c in enumerate(registry[key]["cells"])}
+                miss = registry[key]["nCells"]
 
                 def lookup(lon, lat, index=index, miss=miss, resolution=resolution):
                     try:
@@ -1864,7 +1924,7 @@ def _layer_spec(
                     except Exception:
                         return miss
 
-                containing[str(resolution)] = {
+                containing[key] = {
                     "points": encode(
                         np.asarray(
                             [
@@ -1939,6 +1999,7 @@ def _layer_spec(
             "unit": layer.unit,
             "description": layer.description,
             "levels": levels,
+            "corridorLevels": corridor_levels,
             "network": network,
             "raster": raster,
             "domain": list(domain),
@@ -2057,6 +2118,15 @@ def _controls_html(layers: list[Layer]) -> str:
         if len(cubes) > 1
         else ""
     )
+    has_corridor = any(getattr(c, "corridors", None) for c in cubes)
+    snap_group = (
+        '<div class="seg" id="snap" role="group" aria-label="cell extent">'
+        '<button data-snap="0" aria-pressed="true">whole area</button>'
+        '<button data-snap="1" aria-pressed="false">snap to line</button>'
+        "</div>"
+        if has_corridor
+        else ""
+    )
     has_net = any(c.network is not None for c in cubes)
     has_raster = any(c.raster is not None for c in cubes)
     geometry = ""
@@ -2098,7 +2168,8 @@ def _controls_html(layers: list[Layer]) -> str:
         "answers where it is now.</p></div>"
         '<div class="grp"><label for="level">resolution</label>'
         '<select id="level"></select>'
-        '<p class="hint" id="coarse-note"></p></div>'
+        + snap_group
+        + '<p class="hint" id="coarse-note"></p></div>'
         + geometry
         + '<div class="grp"><label>time</label>'
         '<div id="timeline" title="share of cells above the floor, by step"></div>'
