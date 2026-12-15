@@ -502,6 +502,19 @@ class NetworkCubeFrame:
     who can see that one site holds the transformers and another is a
     switching station is reading a network; a reader looking at identical
     dots is reading a point cloud."""
+    point_symbols: list[str] | None = None
+    """What each structure *is*, naming an entry in :attr:`symbols`.
+
+    A tower, a dead-end portal and a switching station are three different
+    objects, and drawing all three as the same dot asks the reader to take
+    the network on trust. This is the asset's own identity, which is a
+    different question from :attr:`point_badges` - what is standing inside
+    it - and the two are deliberately not the same field."""
+    symbols: dict[str, dict] | None = None
+    """Catalog for :attr:`point_symbols`: key to ``{label, symbol, title}``.
+
+    Same contract as :attr:`badges`, and supplied by the caller for the same
+    reason."""
     badges: dict[str, dict] | None = None
     """Catalog for :attr:`point_badges`: key to ``{label, symbol, title}``.
 
@@ -583,9 +596,22 @@ class NetworkCubeFrame:
                 raise ValueError(
                     f"point_badges name entries missing from badges: {sorted(unknown)}"
                 )
-        for key, spec in (self.badges or {}).items():
-            if not isinstance(spec, dict) or not spec.get("symbol") or not spec.get("label"):
-                raise ValueError(f"badge {key!r} needs at least a label and a symbol")
+        if self.point_symbols is not None:
+            if len(self.point_symbols) != self.point_lon.size:
+                raise ValueError(
+                    f"point_symbols must have one entry per point: "
+                    f"{len(self.point_symbols)} against {self.point_lon.size}"
+                )
+            self.point_symbols = [str(k) for k in self.point_symbols]
+            missing = set(self.point_symbols) - set(self.symbols or {})
+            if missing:
+                raise ValueError(
+                    f"point_symbols name entries missing from symbols: {sorted(missing)}"
+                )
+        for field_name, catalog in (("badge", self.badges), ("symbol", self.symbols)):
+            for key, spec in (catalog or {}).items():
+                if not isinstance(spec, dict) or not spec.get("symbol") or not spec.get("label"):
+                    raise ValueError(f"{field_name} {key!r} needs at least a label and a symbol")
 
     @property
     def n_points(self) -> int:

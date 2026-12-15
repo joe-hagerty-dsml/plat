@@ -467,6 +467,14 @@ class PathLayer(Layer):
     frame: PathFrame | None = None
     color: str = "#eb6834"
     width_m: float = 60.0
+    stands_in_for_network: bool = False
+    """Hide this layer when the network cube itself is on screen.
+
+    A simplified copy of a network is useful context under a hex or raster
+    view, where the real geometry is not drawn. Under the network view it
+    is the same lines twice, and because the stand-in is drawn wide enough
+    to read at national scale it covers the thing it was standing in for.
+    """
 
     def __post_init__(self) -> None:
         super().__post_init__()

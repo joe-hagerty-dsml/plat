@@ -606,6 +606,11 @@ function widthFactor(arr, i) {
 
 function pointLayers(rec, range, faded, idSuffix) {
   const net = cube().network;
+  // Only the step in focus is drawn as structures. The dimmed stack
+  // behind it is context - thousands of repeats of the same assets at
+  // thirteen altitudes - and drawing a legible symbol for every one of
+  // them would bury the step being read under its own history.
+  if (!faded && hasSymbols()) return structureLayers(rec, range, idSuffix);
   const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
   const lat = net.latArray || (net.latArray = unpack(net.pointLat));
   const [from, to] = range;
@@ -635,52 +640,6 @@ function pointLayers(rec, range, faded, idSuffix) {
   })];
 }
 
-// ------------------------------------------------------- equipment badges
-// What resides at an asset, drawn as a single-line symbol rather than a
-// colored dot. The glyphs come from the caller because the right symbol is
-// a question about the reader's discipline, not about the geometry.
-const BADGE_ICONS = {};
-function badgeIcon(key, state) {
-  const cacheKey = `${key}/${state}`;
-  if (BADGE_ICONS[cacheKey]) return BADGE_ICONS[cacheKey];
-  const spec = ((cube().network || {}).badges || {})[key];
-  if (!spec) return null;
-  const ink = state === 'dim' ? SPEC.badgeDim : SPEC.badgeInk;
-  const face = state === 'on' ? SPEC.badgeOnFace : SPEC.badgeFace;
-  const edge = state === 'on' ? SPEC.badgeInk : ink;
-  const svg =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="56" height="56">' +
-    `<circle cx="12" cy="12" r="10.6" fill="${face}" stroke="${edge}" stroke-width="1.5"/>` +
-    `<path d="${spec.symbol}" fill="none" stroke="${ink}" stroke-width="1.7" ` +
-    'stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  const icon = {
-    url: 'data:image/svg+xml;base64,' + btoa(svg),
-    width: 56, height: 56, anchorX: 28, anchorY: 28, mask: false,
-  };
-  BADGE_ICONS[cacheKey] = icon;
-  return icon;
-}
-
-// The badge a site is drawn with when it holds several kinds of equipment.
-// Ordered by what decides the site: a transformer makes it a transformer
-// station whatever else is in the yard, and a bare terminal decides
-// nothing at all.
-function primaryBadge(keys) {
-  const order = SPEC.badgeOrder || [];
-  // A selection is a question, so the answer is drawn in the terms it was
-  // asked in: a site picked out for its reactor shows the reactor, even
-  // though a transformer would otherwise outrank it.
-  const asked = keys.filter(k => S.badges.has(k));
-  const pool = asked.length ? asked : keys;
-  let best = null, rank = 1e9;
-  for (const k of pool) {
-    const r = order.indexOf(k);
-    const eff = r < 0 ? 1e8 : r;
-    if (eff < rank) { rank = eff; best = k; }
-  }
-  return best;
-}
-
 function toggleBadge(key) {
   if (!key) return;
   if (S.badges.has(key)) S.badges.delete(key);
@@ -690,9 +649,9 @@ function toggleBadge(key) {
   renderReadout();
 }
 
-// Counts are of *assets*, not of items: the question the key answers is
-// "which sites hold one of these", and a yard with forty breakers is one
-// place to go and look.
+// Counts are of *structures*, not of items: the question the key answers
+// is "which assets hold one of these", and a yard with forty breakers is
+// one place to go and look.
 function syncEquipment() {
   const panel = document.getElementById('equipment');
   if (!panel) return;
@@ -705,7 +664,6 @@ function syncEquipment() {
     b.setAttribute('aria-pressed', String(S.badges.has(k)));
     const slot = b.querySelector(`[data-count="${k}"]`);
     if (slot) slot.textContent = (tally[k] || 0).toLocaleString();
-    // A class the current model's network does not carry is not a choice.
     b.disabled = !tally[k];
     b.style.opacity = tally[k] ? '' : '.45';
   });
@@ -716,52 +674,138 @@ function syncEquipment() {
     let sites = 0;
     for (const keys of lists) if ((keys || []).some(k => S.badges.has(k))) sites++;
     note.firstChild.textContent = n === 0
-      ? 'Click a row to pull the assets holding it forward. '
-      : `${sites.toLocaleString()} asset${sites === 1 ? '' : 's'} hold ` +
-        `${n === 1 ? 'it' : 'one of these'}. `;
+      ? 'Click a class to highlight the structures holding it. '
+      : `${sites.toLocaleString()} structure${sites === 1 ? '' : 's'} ringed. `;
     clear.hidden = n === 0;
   }
 }
 
-function badgeLayers() {
+// ---------------------------------------------------- structures and kit
+// Two different questions, deliberately kept apart. A *symbol* says what
+// an asset is - a tower, a dead-end portal, a switching station - and is
+// drawn on the map, because that is the network. A *badge* says what is
+// standing inside it, and is drawn in the dossier and in the key, because
+// a switchyard's contents are a list rather than a place.
+const GLYPHS = {};
+function glyphIcon(catalog, key, variant) {
+  const cacheKey = `${variant}/${key}`;
+  if (GLYPHS[cacheKey]) return GLYPHS[cacheKey];
+  const spec = (catalog || {})[key];
+  if (!spec) return null;
+  // The halo is drawn as a fat stroke of the page's own surface under the
+  // glyph. Without it a pale structure on a pale basemap is a rumour, and
+  // tinting the glyph by hazard means its own color cannot be relied on
+  // to separate it from the ground.
+  const halo = variant === 'halo';
+  const stroke = halo ? SPEC.badgeFace : '#000';
+  const width = halo ? 5.2 : 1.9;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="48" height="48">' +
+    `<path d="${spec.symbol}" fill="none" stroke="${stroke}" stroke-width="${width}" ` +
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const icon = {
+    url: 'data:image/svg+xml;base64,' + btoa(svg),
+    width: 48, height: 48, anchorX: 24, anchorY: 24,
+    // A masked icon takes its color from getColor, which is how a
+    // structure can carry its hazard value and still be a structure.
+    mask: !halo,
+  };
+  GLYPHS[cacheKey] = icon;
+  return icon;
+}
+
+function hasSymbols() {
   const net = cube().network;
-  if (!net || !net.pointBadges || !net.badges) return [];
-  if (S.geometry !== 'network' && S.geometry !== 'both') return [];
-  const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
-  const lat = net.latArray || (net.latArray = unpack(net.pointLat));
-  const z = altitude(S.t);
+  return !!(net && net.symbols && net.pointSymbols);
+}
+
+// Which structures to draw at the focused step: everything above the
+// floor, plus everything holding equipment whatever the floor says. A
+// substation does not stop holding its transformers on a quiet day, and
+// an asset you cannot see is an asset you cannot click.
+function structureRows(rec, range) {
+  const net = cube().network;
+  const [from, to] = range;
+  const code = new Map();
+  for (let i = from; i < to; i++) code.set(rec.cell[i], rec.code[i]);
+  const kit = net.pointBadges || [];
+  for (let i = 0; i < kit.length; i++) {
+    if ((kit[i] || []).length && !code.has(i)) code.set(i, 0);
+  }
   const rows = [];
-  for (let i = 0; i < net.pointBadges.length; i++) {
-    const keys = net.pointBadges[i];
-    if (!keys || !keys.length) continue;
-    const key = primaryBadge(keys);
-    if (!key) continue;
-    // A selection is a question - "where are the reactors" - so the
-    // answer has to be legible at a glance: picked sites grow and the
-    // rest recede rather than disappear, because "not here" is part of
-    // the answer.
+  for (const [i, c] of code) {
+    const keys = kit[i] || [];
     const picked = S.badges.size === 0
       ? 'base'
       : keys.some(k => S.badges.has(k)) ? 'on' : 'dim';
-    rows.push({i, key, picked});
+    rows.push({i, code: c, key: net.pointSymbols[i], picked});
   }
-  if (!rows.length) return [];
+  // Picked last, so a highlighted structure is never behind a dimmed one.
   const order = {dim: 0, base: 1, on: 2};
   rows.sort((a, b) => order[a.picked] - order[b.picked]);
-  return [new deck.IconLayer({
-    id: `${cube().id}-badge`,
-    data: rows,
-    getIcon: d => badgeIcon(d.key, d.picked),
-    getPosition: d => [lon[d.i], lat[d.i], z],
-    getSize: d => d.picked === 'on' ? 30 : d.picked === 'dim' ? 16 : 22,
+  return rows;
+}
+
+function structureLayers(rec, range, idSuffix) {
+  const net = cube().network;
+  const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
+  const lat = net.latArray || (net.latArray = unpack(net.pointLat));
+  const rows = structureRows(rec, range);
+  if (!rows.length) return [];
+  const z = altitude(S.t);
+  const pos = d => [lon[d.i], lat[d.i], z];
+  // Sized in metres so the symbol resolves with the camera: a dot at the
+  // scale of a country, a drawing of a structure once you are close
+  // enough for the difference between them to mean anything.
+  // The caller says how big each kind of thing is, because a switchyard
+  // and a tower differ by a factor of five and only the caller knows by
+  // how much. These are legibility sizes, not footprints: a lattice tower
+  // is twenty metres across and would be invisible drawn to scale.
+  const metres = d => ((net.symbols[d.key] || {}).sizeM || 260) *
+                      widthFactor(net.pointWidth, d.i) *
+                      (d.picked === 'on' ? 1.6 : d.picked === 'dim' ? 0.85 : 1);
+  const trigger = [S.ramp, S.t, S.view, cube().id, [...S.badges].join(',')];
+  const common = {
+    data: rows, getPosition: pos, getSize: metres,
+    sizeUnits: 'meters', sizeMinPixels: 2.6, sizeMaxPixels: 34,
+    billboard: true,
+    updateTriggers: {getPosition: trigger, getSize: trigger, getIcon: trigger,
+                     getColor: trigger},
+  };
+  const out = [];
+  // A ring under the picked structures. The symbol alone cannot carry the
+  // selection, because the thing being selected is not the glyph - two
+  // sites with identical towers can differ in what is inside them.
+  const picked = rows.filter(d => d.picked === 'on');
+  if (picked.length) {
+    out.push(new deck.ScatterplotLayer({
+      id: `${cube().id}-pt-${idSuffix}-ring`,
+      data: picked,
+      getPosition: pos,
+      getRadius: d => metres(d) * 0.78,
+      radiusUnits: 'meters', radiusMinPixels: 6, radiusMaxPixels: 34,
+      stroked: true, filled: false, getLineWidth: 2.2, lineWidthUnits: 'pixels',
+      getLineColor: SPEC.accentRGB,
+      pickable: false,
+      updateTriggers: {getPosition: trigger, getRadius: trigger},
+    }));
+  }
+  out.push(new deck.IconLayer(Object.assign({}, common, {
+    id: `${cube().id}-pt-${idSuffix}-halo`,
+    getIcon: d => glyphIcon(net.symbols, d.key, 'halo'),
     getColor: [255, 255, 255, 255],
-    sizeUnits: 'pixels', billboard: true, pickable: true,
-    updateTriggers: {
-      getIcon: [S.ramp, [...S.badges].join(','), cube().id],
-      getSize: [[...S.badges].join(',')],
-      getPosition: [S.t, S.view, cube().id],
-    },
-  })];
+    pickable: false,
+  })));
+  out.push(new deck.IconLayer(Object.assign({}, common, {
+    id: `${cube().id}-pt-${idSuffix}`,
+    getIcon: d => glyphIcon(net.symbols, d.key, 'ink'),
+    // Below the floor the structure is still there and still clickable,
+    // but it has no value to report, so it is drawn in ink rather than
+    // given a color it has not earned.
+    getColor: d => d.code === 0 ? SPEC.mutedRGB : colorOf(d.code, d.picked === 'dim'),
+    pickable: true,
+  })));
+  return out;
 }
 
 function rasterSlices(faded, idSuffix, from, to) {
@@ -862,11 +906,6 @@ function buildCubeLayers() {
       out.push(...make(rec, here, false, 'now'));
     }
   }
-  // Badges last, so a symbol is never buried under the span that runs
-  // into it. They are identity rather than value, so unlike everything
-  // above they ignore the floor: a substation does not stop holding its
-  // transformers on a quiet day.
-  out.push(...badgeLayers());
   return out;
 }
 
@@ -1109,7 +1148,11 @@ function renderScale(vs) {
 }
 
 function draw() {
-  DECK.setProps({layers: [...STATIC.map(buildStatic), ...buildCubeLayers()]});
+  // A stand-in steps aside once the thing it stood in for is drawn.
+  const showsNetwork = CUBES.length && !!cube().network &&
+                       (S.geometry === 'network' || S.geometry === 'both');
+  const statics = STATIC.filter(spec => !(spec.standIn && showsNetwork));
+  DECK.setProps({layers: [...statics.map(buildStatic), ...buildCubeLayers()]});
 }
 
 // --------------------------------------------------------------- picking
@@ -1412,11 +1455,10 @@ function codesFor(kind, modelIdx, levelIdx) {
 
 function onPick(info) {
   if (!info || info.index < 0 || !info.layer) { S.pinned = null; renderReadout(); return; }
-  // A badge is drawn from its own row list rather than from the record
-  // stream, so it carries the point index on the object instead of in the
-  // index. Clicking the symbol has to open the site it marks - that is the
-  // whole reason it is a symbol and not a decoration.
-  if (info.layer.id.endsWith('-badge') && info.object) {
+  // A structure symbol is drawn from its own row list rather than from
+  // the record stream, so it carries the point index on the object
+  // instead of in the index.
+  if (info.object && info.object.i !== undefined) {
     const el = info.object.i;
     S.pinned = {kind: 'pt', element: el, label: labelFor('pt', el)};
     draw();
@@ -2214,6 +2256,18 @@ def _layer_spec(
                 if net.segment_width is None
                 else [round(float(x), 3) for x in net.segment_width],
                 "badges": net.badges or None,
+                # ``size_m`` is the caller's spelling; the viewer reads
+                # ``sizeM`` like every other number on the wire.
+                "symbols": None
+                if not net.symbols
+                else {
+                    k: {
+                        **{kk: vv for kk, vv in spec.items() if kk != "size_m"},
+                        **({"sizeM": spec["size_m"]} if spec.get("size_m") else {}),
+                    }
+                    for k, spec in net.symbols.items()
+                },
+                "pointSymbols": None if net.point_symbols is None else list(net.point_symbols),
                 "pointBadges": None
                 if net.point_badges is None
                 else [list(b) for b in net.point_badges],
@@ -2233,6 +2287,8 @@ def _layer_spec(
                         shared["segmentWidth"],
                         shared["pointBadges"],
                         sorted(shared["badges"] or {}),
+                        shared["pointSymbols"],
+                        sorted(shared["symbols"] or {}),
                     ],
                     separators=(",", ":"),
                 ).encode()
@@ -2328,6 +2384,7 @@ def _layer_spec(
             "paths": [p.tolist() for p in layer.frame.paths],
             "color": list(hex_to_rgba(layer.color, int(layer.opacity * 255))),
             "width": layer.width_m,
+            "standIn": bool(layer.stands_in_for_network),
             "values": None,
         }
     raise TypeError(f"deck renderer cannot draw {type(layer).__name__}")
@@ -2616,6 +2673,8 @@ def render(
         "badgeFace": SURFACE[mode],
         "badgeOnFace": CATEGORICAL[mode][0],
         "badgeOrder": badge_order,
+        "accentRGB": list(hex_to_rgba(CATEGORICAL[mode][0])),
+        "mutedRGB": list(hex_to_rgba(INK_MUTED[mode], 215)),
     }
     available = ramps(mode)
     ramp_payload = {name: list(available[name]) for name in _RAMP_NAMES}

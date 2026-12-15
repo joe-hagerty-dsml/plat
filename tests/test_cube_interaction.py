@@ -449,3 +449,27 @@ def test_badges_survive_as_tuples_so_the_catalog_can_be_looked_up():
         badges={"breaker": {"label": "circuit breaker", "symbol": "M0 0"}},
     )
     assert net.point_badges == [("breaker",)]
+
+
+def test_a_structure_symbol_must_name_something_the_catalog_defines():
+    with pytest.raises(ValueError, match="missing from symbols"):
+        _one_span(point_symbols=["tower"], symbols={"portal": {"label": "p", "symbol": "M0 0"}})
+
+
+def test_a_structure_symbol_is_needed_for_every_point_or_none_of_them():
+    with pytest.raises(ValueError, match="one entry per point"):
+        _one_span(
+            point_symbols=["tower", "tower"],
+            symbols={"tower": {"label": "t", "symbol": "M0 0"}},
+        )
+
+
+def test_what_an_asset_is_and_what_is_inside_it_are_separate_catalogs():
+    """The map draws the first and the dossier lists the second, so a frame
+    may carry either on its own."""
+    net = _one_span(
+        point_symbols=["tower"],
+        symbols={"tower": {"label": "suspension tower", "symbol": "M0 0"}},
+    )
+    assert net.point_symbols == ["tower"]
+    assert net.point_badges is None
