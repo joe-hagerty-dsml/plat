@@ -394,3 +394,58 @@ def test_a_running_total_is_not_printed_in_exponential():
     fn = deck._TEMPLATE[deck._TEMPLATE.index("function fmtTotal") :]
     fn = fn[: fn.index("\nfunction ")]
     assert "toLocaleString" in fn and "toExponential" not in fn
+
+
+# --------------------------------------------------------- widths and badges
+def _one_span(**kw):
+    """A one-point, one-span network, for checking the per-feature extras."""
+    rng = np.random.default_rng(0)
+    return NetworkCubeFrame(
+        [0.0],
+        [0.0],
+        rng.random((3, 1)),
+        [np.array([[0.0, 0.0], [1.0, 1.0]])],
+        rng.random((3, 1)),
+        list("abc"),
+        **kw,
+    )
+
+
+def test_a_width_is_needed_for_every_feature_or_none_of_them():
+    with pytest.raises(ValueError, match="one entry per feature"):
+        _one_span(point_width=[0.5, 0.5])
+
+
+def test_a_non_finite_width_is_refused_rather_than_drawn_as_nothing():
+    with pytest.raises(ValueError, match="non-finite width draws nothing"):
+        _one_span(point_width=[np.nan])
+
+
+def test_a_width_outside_the_unit_range_is_clipped_not_rejected():
+    """A caller normalizing by a nominal voltage lands over 1 on an
+    off-nominal asset - 400 kV on a 380 kV system - and that is not a
+    reason to stop a build."""
+    net = _one_span(point_width=[1.125], segment_width=[-0.2])
+    assert net.point_width[0] == 1.0
+    assert net.segment_width[0] == 0.0
+
+
+def test_a_badge_must_name_something_the_catalog_defines():
+    with pytest.raises(ValueError, match="missing from badges"):
+        _one_span(
+            point_badges=[("breaker",)],
+            badges={"reactor": {"label": "shunt reactor", "symbol": "M0 0"}},
+        )
+
+
+def test_a_badge_needs_a_label_and_a_symbol_to_be_drawable():
+    with pytest.raises(ValueError, match="label and a symbol"):
+        _one_span(point_badges=[()], badges={"breaker": {"label": "circuit breaker"}})
+
+
+def test_badges_survive_as_tuples_so_the_catalog_can_be_looked_up():
+    net = _one_span(
+        point_badges=[["breaker"]],
+        badges={"breaker": {"label": "circuit breaker", "symbol": "M0 0"}},
+    )
+    assert net.point_badges == [("breaker",)]

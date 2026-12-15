@@ -134,7 +134,40 @@ _TEMPLATE = """<!doctype html>
   #left-stack { position: absolute; left: 14px; bottom: 18px; z-index: 2;
                 display: flex; flex-direction: column; gap: 10px;
                 max-height: calc(100% - 128px); }
-  #left-stack .plat-panel { position: relative; inset: auto; }
+  /* Panels keep their natural height and the column scrolls instead.
+     Letting flex shrink them meant that opening a dossier clipped it
+     against the key below - the panel reported a number and then cut off
+     the evidence for it. */
+  #left-stack { overflow-y: auto; }
+  #left-stack .plat-panel { position: relative; inset: auto; flex: 0 0 auto; }
+  /* A pinned feature is the thing being read, so the key yields to it
+     rather than the other way round. */
+  body.pinned #equipment .rows { max-height: 9rem; }
+  /* The equipment key. A legend that only names things is a lookup table;
+     this one is the control for finding them, so every row has to look
+     pressable and has to show what pressing it did. */
+  #equipment { max-width: 19rem; }
+  #equipment h2 { margin: 0 0 7px; font-size: 11px; letter-spacing: .06em;
+                  text-transform: uppercase; color: __MUTED__; }
+  /* Tall enough to hold the whole catalog: a key that silently scrolls
+     half its classes out of view is not a key, it is a guess about which
+     half the reader wanted. The cap only bites on a short window. */
+  #equipment .rows { display: flex; flex-direction: column; gap: 2px;
+                     max-height: 26rem; overflow-y: auto; }
+  #equipment button { display: flex; align-items: center; gap: 8px; width: 100%;
+                      padding: 3px 6px; border: 1px solid transparent;
+                      border-radius: 7px; background: none; color: inherit;
+                      font: inherit; font-size: 12px; text-align: left;
+                      cursor: pointer; }
+  #equipment button:hover { border-color: __GRID__; }
+  #equipment button[aria-pressed="true"] { border-color: __ACCENT__;
+                      background: color-mix(in srgb, __ACCENT__ 12%, transparent); }
+  #equipment svg { flex: 0 0 auto; width: 20px; height: 20px; }
+  #equipment .n { margin-left: auto; color: __MUTED__;
+                  font-variant-numeric: tabular-nums; font-size: 11px; }
+  #equipment .foot { margin: 7px 0 0; font-size: 11px; color: __MUTED__; }
+  #equipment .foot button { display: inline; width: auto; padding: 0;
+                            border: 0; text-decoration: underline; }
   /* Scale and position: the two things a GIS is expected to answer without
      being asked, and the two a pretty map most often omits. */
   #statusbar { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%);
@@ -222,6 +255,15 @@ _TEMPLATE = """<!doctype html>
   #readout .cmp .delta.under { color: #0ca30c; }
   #readout .cmp .delta.same { color: __MUTED__; }
   #readout .muted a { color: __ACCENT__; }
+  #readout .kit { display: flex; flex-wrap: wrap; gap: 4px; margin: 2px 0 4px; }
+  #readout .kit button { display: inline-flex; align-items: center; gap: 5px;
+                         padding: 2px 7px 2px 4px; border: 1px solid __GRID__;
+                         border-radius: 999px; background: none; color: inherit;
+                         font: inherit; font-size: 11px; cursor: pointer; }
+  #readout .kit button:hover { border-color: __ACCENT__; }
+  #readout .kit button.on { border-color: __ACCENT__;
+                            background: color-mix(in srgb, __ACCENT__ 14%, transparent); }
+  #readout .kit svg { width: 16px; height: 16px; }
   #readout .muted { margin: 4px 0 0; font-size: 10.5px; color: __MUTED__;
                     line-height: 1.35; }
   #readout .close { position: absolute; top: 8px; right: 10px; cursor: pointer;
@@ -265,6 +307,7 @@ _TEMPLATE = """<!doctype html>
 <div class="plat-panel" id="statusbar"><span id="scalebar"><i></i><b></b></span>
 <span id="coords">&nbsp;</span></div>
 <div id="left-stack">__READOUT_HTML__
+__EQUIPMENT_HTML__
 __LEGEND_HTML__</div>
 __CONTROLS_HTML__
 <script>
@@ -404,6 +447,7 @@ const S = {
   fps: 4,
   threshold: CUBES.length ? CUBES[0].threshold : 0,
   pinned: null,
+  badges: new Set(),
 };
 function cube() { return CUBES[S.model]; }
 // Grid cells, or the corridor's, depending on the toggle. Indexed the
@@ -550,6 +594,16 @@ function hexLayers(rec, range, faded, idSuffix) {
   })];
 }
 
+// Relative width to a drawing factor. A zero-width asset is still an
+// asset and still has to be clickable, so the ramp runs from half size
+// rather than from nothing - the contrast carries the voltage, it does
+// not have to carry it alone.
+function widthFactor(arr, i) {
+  if (!arr) return 1;
+  const w = arr[i];
+  return w === undefined ? 1 : 0.5 + 0.5 * w;
+}
+
 function pointLayers(rec, range, faded, idSuffix) {
   const net = cube().network;
   const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
@@ -564,7 +618,8 @@ function pointLayers(rec, range, faded, idSuffix) {
       return [lon[rec.cell[i]], lat[rec.cell[i]], altitude(rec.time[i])];
     },
     getFillColor: (_, {index}) => colorOf(rec.code[from + index], faded),
-    getRadius: SPEC.pointRadius,
+    getRadius: (_, {index}) =>
+      SPEC.pointRadius * widthFactor(net.pointWidth, rec.cell[from + index]),
     radiusMinPixels: faded ? 1.2 : 2.4, radiusMaxPixels: 22,
     stroked: false, billboard: true,
     // The dimmed stack picks too. A reader watching the animation sees a
@@ -573,7 +628,139 @@ function pointLayers(rec, range, faded, idSuffix) {
     // one. The focused slice is drawn after the context, so where the two
     // overlap the brighter one still wins the pick.
     pickable: true,
-    updateTriggers: {getFillColor: [S.ramp, faded, cube().id], getPosition: [cube().id]},
+    updateTriggers: {
+      getFillColor: [S.ramp, faded, cube().id],
+      getPosition: [cube().id], getRadius: [cube().id],
+    },
+  })];
+}
+
+// ------------------------------------------------------- equipment badges
+// What resides at an asset, drawn as a single-line symbol rather than a
+// colored dot. The glyphs come from the caller because the right symbol is
+// a question about the reader's discipline, not about the geometry.
+const BADGE_ICONS = {};
+function badgeIcon(key, state) {
+  const cacheKey = `${key}/${state}`;
+  if (BADGE_ICONS[cacheKey]) return BADGE_ICONS[cacheKey];
+  const spec = ((cube().network || {}).badges || {})[key];
+  if (!spec) return null;
+  const ink = state === 'dim' ? SPEC.badgeDim : SPEC.badgeInk;
+  const face = state === 'on' ? SPEC.badgeOnFace : SPEC.badgeFace;
+  const edge = state === 'on' ? SPEC.badgeInk : ink;
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="56" height="56">' +
+    `<circle cx="12" cy="12" r="10.6" fill="${face}" stroke="${edge}" stroke-width="1.5"/>` +
+    `<path d="${spec.symbol}" fill="none" stroke="${ink}" stroke-width="1.7" ` +
+    'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const icon = {
+    url: 'data:image/svg+xml;base64,' + btoa(svg),
+    width: 56, height: 56, anchorX: 28, anchorY: 28, mask: false,
+  };
+  BADGE_ICONS[cacheKey] = icon;
+  return icon;
+}
+
+// The badge a site is drawn with when it holds several kinds of equipment.
+// Ordered by what decides the site: a transformer makes it a transformer
+// station whatever else is in the yard, and a bare terminal decides
+// nothing at all.
+function primaryBadge(keys) {
+  const order = SPEC.badgeOrder || [];
+  // A selection is a question, so the answer is drawn in the terms it was
+  // asked in: a site picked out for its reactor shows the reactor, even
+  // though a transformer would otherwise outrank it.
+  const asked = keys.filter(k => S.badges.has(k));
+  const pool = asked.length ? asked : keys;
+  let best = null, rank = 1e9;
+  for (const k of pool) {
+    const r = order.indexOf(k);
+    const eff = r < 0 ? 1e8 : r;
+    if (eff < rank) { rank = eff; best = k; }
+  }
+  return best;
+}
+
+function toggleBadge(key) {
+  if (!key) return;
+  if (S.badges.has(key)) S.badges.delete(key);
+  else S.badges.add(key);
+  syncEquipment();
+  draw();
+  renderReadout();
+}
+
+// Counts are of *assets*, not of items: the question the key answers is
+// "which sites hold one of these", and a yard with forty breakers is one
+// place to go and look.
+function syncEquipment() {
+  const panel = document.getElementById('equipment');
+  if (!panel) return;
+  const net = cube().network;
+  const lists = (net && net.pointBadges) || [];
+  const tally = {};
+  for (const keys of lists) for (const k of (keys || [])) tally[k] = (tally[k] || 0) + 1;
+  panel.querySelectorAll('[data-badge]').forEach(b => {
+    const k = b.dataset.badge;
+    b.setAttribute('aria-pressed', String(S.badges.has(k)));
+    const slot = b.querySelector(`[data-count="${k}"]`);
+    if (slot) slot.textContent = (tally[k] || 0).toLocaleString();
+    // A class the current model's network does not carry is not a choice.
+    b.disabled = !tally[k];
+    b.style.opacity = tally[k] ? '' : '.45';
+  });
+  const note = document.getElementById('equip-note');
+  const clear = document.getElementById('equip-clear');
+  if (note && clear) {
+    const n = S.badges.size;
+    let sites = 0;
+    for (const keys of lists) if ((keys || []).some(k => S.badges.has(k))) sites++;
+    note.firstChild.textContent = n === 0
+      ? 'Click a row to pull the assets holding it forward. '
+      : `${sites.toLocaleString()} asset${sites === 1 ? '' : 's'} hold ` +
+        `${n === 1 ? 'it' : 'one of these'}. `;
+    clear.hidden = n === 0;
+  }
+}
+
+function badgeLayers() {
+  const net = cube().network;
+  if (!net || !net.pointBadges || !net.badges) return [];
+  if (S.geometry !== 'network' && S.geometry !== 'both') return [];
+  const lon = net.lonArray || (net.lonArray = unpack(net.pointLon));
+  const lat = net.latArray || (net.latArray = unpack(net.pointLat));
+  const z = altitude(S.t);
+  const rows = [];
+  for (let i = 0; i < net.pointBadges.length; i++) {
+    const keys = net.pointBadges[i];
+    if (!keys || !keys.length) continue;
+    const key = primaryBadge(keys);
+    if (!key) continue;
+    // A selection is a question - "where are the reactors" - so the
+    // answer has to be legible at a glance: picked sites grow and the
+    // rest recede rather than disappear, because "not here" is part of
+    // the answer.
+    const picked = S.badges.size === 0
+      ? 'base'
+      : keys.some(k => S.badges.has(k)) ? 'on' : 'dim';
+    rows.push({i, key, picked});
+  }
+  if (!rows.length) return [];
+  const order = {dim: 0, base: 1, on: 2};
+  rows.sort((a, b) => order[a.picked] - order[b.picked]);
+  return [new deck.IconLayer({
+    id: `${cube().id}-badge`,
+    data: rows,
+    getIcon: d => badgeIcon(d.key, d.picked),
+    getPosition: d => [lon[d.i], lat[d.i], z],
+    getSize: d => d.picked === 'on' ? 30 : d.picked === 'dim' ? 16 : 22,
+    getColor: [255, 255, 255, 255],
+    sizeUnits: 'pixels', billboard: true, pickable: true,
+    updateTriggers: {
+      getIcon: [S.ramp, [...S.badges].join(','), cube().id],
+      getSize: [[...S.badges].join(',')],
+      getPosition: [S.t, S.view, cube().id],
+    },
   })];
 }
 
@@ -608,7 +795,8 @@ function pathLayers(rec, range, faded, idSuffix) {
       return net.segments[rec.cell[i]].map(p => [p[0], p[1], z]);
     },
     getColor: (_, {index}) => colorOf(rec.code[from + index], faded),
-    getWidth: SPEC.spanWidth,
+    getWidth: (_, {index}) =>
+      SPEC.spanWidth * widthFactor(net.segmentWidth, rec.cell[from + index]),
     widthMinPixels: faded ? 1 : 2.2, widthMaxPixels: 14,
     capRounded: true, jointRounded: true,
     // The dimmed stack picks too. A reader watching the animation sees a
@@ -617,7 +805,10 @@ function pathLayers(rec, range, faded, idSuffix) {
     // one. The focused slice is drawn after the context, so where the two
     // overlap the brighter one still wins the pick.
     pickable: true,
-    updateTriggers: {getColor: [S.ramp, faded, cube().id], getPath: [cube().id]},
+    updateTriggers: {
+      getColor: [S.ramp, faded, cube().id],
+      getPath: [cube().id], getWidth: [cube().id],
+    },
   })];
 }
 
@@ -671,6 +862,11 @@ function buildCubeLayers() {
       out.push(...make(rec, here, false, 'now'));
     }
   }
+  // Badges last, so a symbol is never buried under the span that runs
+  // into it. They are identity rather than value, so unlike everything
+  // above they ignore the floor: a substation does not stop holding its
+  // transformers on a quiet day.
+  out.push(...badgeLayers());
   return out;
 }
 
@@ -1216,6 +1412,17 @@ function codesFor(kind, modelIdx, levelIdx) {
 
 function onPick(info) {
   if (!info || info.index < 0 || !info.layer) { S.pinned = null; renderReadout(); return; }
+  // A badge is drawn from its own row list rather than from the record
+  // stream, so it carries the point index on the object instead of in the
+  // index. Clicking the symbol has to open the site it marks - that is the
+  // whole reason it is a symbol and not a decoration.
+  if (info.layer.id.endsWith('-badge') && info.object) {
+    const el = info.object.i;
+    S.pinned = {kind: 'pt', element: el, label: labelFor('pt', el)};
+    draw();
+    renderReadout();
+    return;
+  }
   const hit = resolve(info.layer.id, info.index);
   if (!hit) { S.pinned = null; renderReadout(); return; }
   // The click landed on one slice, so that is the moment being asked about.
@@ -1316,6 +1523,26 @@ function renderReadout() {
         `<span class="v">${isFinite(o.value) ? fmt(o.value) : '--'}</span></div>`).join('')
     : '';
 
+  // What stands at this asset. Drawn with the same glyphs as the key, so
+  // a reader who has learned the symbol on the left recognizes it here.
+  let kitRow = '';
+  const net = c.network;
+  if (S.pinned.kind === 'pt' && net && net.pointBadges && net.badges) {
+    const keys = net.pointBadges[S.pinned.element] || [];
+    if (keys.length) {
+      kitRow = '<h3>equipment on site</h3><div class="kit">' + keys.map(k => {
+        const spec = net.badges[k];
+        if (!spec) return '';
+        const on = S.badges.has(k) ? ' class="on"' : '';
+        return `<button data-kit="${k}"${on} title="${spec.title || spec.label}">` +
+          '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+          `<path d="${spec.symbol}" fill="none" stroke="currentColor" ` +
+          'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+          `<span>${spec.label}</span></button>`;
+      }).join('') + '</div>';
+    }
+  }
+
   el.innerHTML =
     `<button class="close" aria-label="close">&times;</button>` +
     `<h2>${S.pinned.label}</h2>` +
@@ -1329,8 +1556,13 @@ function renderReadout() {
     `${d.aboveFloor} of ${d.series.length} steps above the floor</p>` +
     sparkline(d.series, c.domain) +
     `<p class="axis"><span>${c.times[0]}</span><span>${c.times[c.times.length - 1]}</span></p>` +
-    gridRow + otherRows;
+    kitRow + gridRow + otherRows;
   el.classList.add('on');
+  // The symbols in the dossier are the same control as the ones in the
+  // key: seeing a reactor here and wanting the others is one click, not a
+  // trip back to the panel to find the row again.
+  el.querySelectorAll('[data-kit]').forEach(b =>
+    b.addEventListener('click', () => toggleBadge(b.dataset.kit)));
   document.body.classList.add('pinned');
   el.querySelector('.close').addEventListener('click', () => {
     S.pinned = null;
@@ -1482,7 +1714,7 @@ function syncLegend() {
 
 function syncAll() {
   syncWhat(); syncLevel(); syncStackButtons(); syncTime(); syncThreshold(); syncLegend();
-  renderTimeline(); renderCumulative(); renderReadout(); draw();
+  renderTimeline(); renderCumulative(); syncEquipment(); renderReadout(); draw();
   writeHash();
 }
 
@@ -1607,6 +1839,17 @@ function resetView() {
   }
   document.querySelectorAll('#snap button').forEach(b =>
     b.addEventListener('click', () => setSnap(b.dataset.snap === '1')));
+
+  document.querySelectorAll('#equipment [data-badge]').forEach(b =>
+    b.addEventListener('click', () => toggleBadge(b.dataset.badge)));
+  const equipClear = document.getElementById('equip-clear');
+  if (equipClear) equipClear.addEventListener('click', () => {
+    S.badges.clear();
+    syncEquipment();
+    draw();
+    renderReadout();
+  });
+  syncEquipment();
 
   const lvl = document.getElementById('level');
   if (lvl) lvl.addEventListener('change', () => {
@@ -1961,6 +2204,19 @@ def _layer_spec(
                 "segmentLabels": None
                 if net.segment_labels is None
                 else [str(x) for x in net.segment_labels],
+                # Widths and badges describe the asset, not the model on it,
+                # so they intern with the geometry rather than shipping once
+                # per hazard.
+                "pointWidth": None
+                if net.point_width is None
+                else [round(float(x), 3) for x in net.point_width],
+                "segmentWidth": None
+                if net.segment_width is None
+                else [round(float(x), 3) for x in net.segment_width],
+                "badges": net.badges or None,
+                "pointBadges": None
+                if net.point_badges is None
+                else [list(b) for b in net.point_badges],
                 "containing": containing,
             }
             registry_n = networks if networks is not None else {}
@@ -1973,6 +2229,10 @@ def _layer_spec(
                         shared["pointLat"]["b64"],
                         shared["pointLabels"],
                         shared["segmentLabels"],
+                        shared["pointWidth"],
+                        shared["segmentWidth"],
+                        shared["pointBadges"],
+                        sorted(shared["badges"] or {}),
                     ],
                     separators=(",", ":"),
                 ).encode()
@@ -2220,6 +2480,45 @@ def _readout_html(layers: list[Layer]) -> str:
     return '<div class="plat-panel" id="readout"></div>'
 
 
+def _equipment_html(layers: list[Layer]) -> str:
+    """The key for what resides at an asset, and the control for finding it.
+
+    A legend that only names things is a lookup table. This one is also how
+    a reader asks "where are the reactors" - the question an engineer
+    actually arrives with - so each row is a button and the map answers by
+    pulling those sites forward rather than by hiding the rest.
+    """
+    cubes = [lay for lay in layers if isinstance(lay, CubeLayer)]
+    catalog: dict[str, dict] = {}
+    for cube in cubes:
+        net = cube.network
+        if net is not None and net.badges and net.point_badges:
+            for key, spec in net.badges.items():
+                catalog.setdefault(key, spec)
+    if not catalog:
+        return ""
+    rows = []
+    for key, spec in catalog.items():
+        title = str(spec.get("title") or spec["label"]).replace('"', "&quot;")
+        rows.append(
+            f'<button data-badge="{key}" aria-pressed="false" title="{title}">'
+            '<svg viewBox="0 0 24 24" aria-hidden="true">'
+            f'<path d="{spec["symbol"]}" fill="none" stroke="currentColor" '
+            'stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+            "</svg>"
+            f'<span>{spec["label"]}</span><span class="n" data-count="{key}"></span>'
+            "</button>"
+        )
+    return (
+        '<div class="plat-panel" id="equipment">'
+        "<h2>equipment</h2>"
+        f'<div class="rows">{"".join(rows)}</div>'
+        '<p class="foot" id="equip-note">Click a row to pull the assets holding it '
+        'forward. <button type="button" id="equip-clear">clear</button></p>'
+        "</div>"
+    )
+
+
 def _legend_html(legends: list[Legend], mode: str, has_cube: bool = False) -> str:
     """Static stops for fixed layers; a live container when a cube is present.
 
@@ -2262,6 +2561,17 @@ def render(
     grids: dict[str, dict[str, Any]] = {}
     networks: dict[str, dict[str, Any]] = {}
     cube_layers = [lay for lay in layers if isinstance(lay, CubeLayer)]
+
+    # The catalog's own order is the priority order: the caller built it
+    # deliberately, and inventing a second ranking here would mean guessing
+    # at a discipline this module does not have.
+    badge_order: list[str] = []
+    for lay in cube_layers:
+        net = getattr(lay, "network", None)
+        for key in (getattr(net, "badges", None) or {}) if net else ():
+            if key not in badge_order:
+                badge_order.append(key)
+
     spec = {
         "layers": [_layer_spec(layer, grids, networks) for layer in layers],
         "grids": grids,
@@ -2297,6 +2607,15 @@ def render(
         "quantLevels": QUANTIZE_LEVELS,
         "pointRadius": 38.0,
         "spanWidth": 26.0,
+        # A single-line symbol is read as a drawing, not as a data point,
+        # so it is drawn in ink on the page's own surface rather than in
+        # the ramp - otherwise the glyph competes with the hazard color it
+        # is sitting on top of.
+        "badgeInk": INK[mode],
+        "badgeDim": INK_MUTED[mode],
+        "badgeFace": SURFACE[mode],
+        "badgeOnFace": CATEGORICAL[mode][0],
+        "badgeOrder": badge_order,
     }
     available = ramps(mode)
     ramp_payload = {name: list(available[name]) for name in _RAMP_NAMES}
@@ -2321,6 +2640,7 @@ def render(
         )
         .replace("__CONTROLS_HTML__", _controls_html(layers))
         .replace("__READOUT_HTML__", _readout_html(layers))
+        .replace("__EQUIPMENT_HTML__", _equipment_html(layers))
         .replace("__ACCENT__", CATEGORICAL[mode][0])
         .replace("__RAMPS__", json.dumps(ramp_payload, separators=(",", ":")))
         .replace("__SPEC__", json.dumps(spec, separators=(",", ":")))

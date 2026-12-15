@@ -486,7 +486,30 @@ class NetworkCubeFrame:
     the map says. Optional, because a frame built from a bare coordinate
     list has nothing truthful to put here."""
     segment_labels: np.ndarray | None = None
+    point_width: np.ndarray | None = None
+    """Relative size per point, 0 to 1, or ``None`` for one size everywhere.
 
+    A map that draws a 380 kV structure and a 220 kV one at the same size is
+    making them look equally consequential, which is a claim about the
+    network rather than a neutral default. Relative rather than absolute so
+    the renderer keeps control of the pixel floor and ceiling."""
+    segment_width: np.ndarray | None = None
+    """Relative width per span, 0 to 1. Same reasoning as ``point_width``."""
+    point_badges: list[tuple[str, ...]] | None = None
+    """Equipment keys per point, naming entries in :attr:`badges`.
+
+    What *resides* at an asset, as opposed to what the asset is. A reader
+    who can see that one site holds the transformers and another is a
+    switching station is reading a network; a reader looking at identical
+    dots is reading a point cloud."""
+    badges: dict[str, dict] | None = None
+    """Catalog for :attr:`point_badges`: key to ``{label, symbol, title}``.
+
+    ``symbol`` is SVG path data drawn in a 24-unit box. Supplied by the
+    caller rather than held here, because which glyph is correct is a
+    question about the reader's discipline - an electrical single-line
+    symbol means one thing to a protection engineer and nothing to anyone
+    else - and this module has no business deciding it."""
 
     def __post_init__(self) -> None:
         self.point_lon = np.asarray(self.point_lon, dtype=float).ravel()
@@ -529,6 +552,40 @@ class NetworkCubeFrame:
                     f"segment {i} must be (n_vertices, 2) with at least two vertices, "
                     f"got shape {seg.shape}"
                 )
+        for name, width in (
+            ("point_width", self.point_lon.size),
+            ("segment_width", len(self.segments)),
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            arr = np.asarray(value, dtype=float).ravel()
+            if arr.size != width:
+                raise ValueError(
+                    f"{name} must have one entry per feature: {arr.size} against {width}"
+                )
+            if not np.isfinite(arr).all():
+                raise ValueError(f"{name} must be finite; a non-finite width draws nothing")
+            # Clipped rather than rejected: a caller normalizing by a
+            # nominal voltage can land just over 1 on an off-nominal asset,
+            # and that is not an error worth stopping a build for.
+            setattr(self, name, np.clip(arr, 0.0, 1.0))
+        if self.point_badges is not None:
+            if len(self.point_badges) != self.point_lon.size:
+                raise ValueError(
+                    f"point_badges must have one entry per point: "
+                    f"{len(self.point_badges)} against {self.point_lon.size}"
+                )
+            self.point_badges = [tuple(b or ()) for b in self.point_badges]
+            known = set(self.badges or {})
+            unknown = {k for b in self.point_badges for k in b} - known
+            if unknown:
+                raise ValueError(
+                    f"point_badges name entries missing from badges: {sorted(unknown)}"
+                )
+        for key, spec in (self.badges or {}).items():
+            if not isinstance(spec, dict) or not spec.get("symbol") or not spec.get("label"):
+                raise ValueError(f"badge {key!r} needs at least a label and a symbol")
 
     @property
     def n_points(self) -> int:
