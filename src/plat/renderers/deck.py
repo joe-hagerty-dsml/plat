@@ -354,6 +354,12 @@ function fmt(v, domain) {
 let setGeometryExternal = () => {};
 let hashLock = false;
 
+function nativeLevel(c) {
+  let idx = 0;
+  c.levels.forEach((l, i) => { if (l.kind !== 'corridor') idx = i; });
+  return idx;
+}
+
 // ---------------------------------------------------------------- state
 const CUBES = SPEC.layers.filter(s => s.kind === 'cube');
 // Geometry and identity live once in SPEC.networks; a model carries its
@@ -367,10 +373,11 @@ CUBES.forEach(c => {
 const STATIC = SPEC.layers.filter(s => s.kind !== 'cube');
 const S = {
   model: 0,
-  // Levels ship coarsest first and the last is the one the model actually
-  // ran at, which is where the view opens. Coarsening is an answer to a
-  // question the reader has not asked yet.
-  level: CUBES.length ? CUBES[0].levels.length - 1 : 0,
+  // Levels ship coarsest first and the finest *grid* is the one the model
+  // ran at, which is where the view opens. Coarsening answers a question
+  // the reader has not asked yet, and a corridor - which is appended after
+  // the resolution ladder - answers a different question entirely.
+  level: CUBES.length ? nativeLevel(CUBES[0]) : 0,
   geometry: 'hex',
   // 'cube' stacks the steps in 3-D; 'flat' is an ordinary map of the step
   // in focus. A volume answers "when did this happen"; a flat map answers
@@ -1363,18 +1370,32 @@ function syncWhat() {
 function syncLevel() {
   const sel = document.getElementById('level');
   if (!sel) return;
-  sel.innerHTML = cube().levels
-    .map((l, i) => `<option value="${i}">r${l.resolution} · ${l.nCells.toLocaleString()} cells` +
-                   `${i === cube().levels.length - 1 ? ' · native' : ''}</option>`).join('');
+  const levels = cube().levels;
+  const lastGrid = levels.reduce((acc, l, i) => (l.kind === 'corridor' ? acc : i), 0);
+  sel.innerHTML = levels
+    .map((l, i) => {
+      const tag = l.kind === 'corridor' ? ' · corridor along the line'
+                : i === lastGrid ? ' · native' : '';
+      return `<option value="${i}">r${l.resolution} · ` +
+             `${l.nCells.toLocaleString()} cells${tag}</option>`;
+    }).join('');
   sel.value = String(S.level);
   const note = document.getElementById('coarse-note');
   if (note) {
-    const native = S.level === cube().levels.length - 1;
-    note.textContent = native
-      ? 'The resolution the model ran at. No aggregation.'
-      : `Rolled up from r${cube().levels[cube().levels.length - 1].resolution} by ` +
-        `${cube().coarsenHow}, so a cell reports the ` +
+    const lv = levels[S.level];
+    if (lv.kind === 'corridor') {
+      note.textContent =
+        'Cells snapped to the conductor, three across. A corridor covers a ' +
+        'few per cent of the country, so it can be an order of magnitude ' +
+        'finer than a grid that has to cover all of it.';
+    } else if (S.level === lastGrid) {
+      note.textContent = 'The resolution the model ran at. No aggregation.';
+    } else {
+      note.textContent =
+        `Rolled up from r${levels[lastGrid].resolution} by ${cube().coarsenHow}, so a ` +
+        `cell reports the ` +
         `${cube().coarsenHow === 'max' ? 'worst of its children' : 'average over its children'}.`;
+    }
   }
 }
 
@@ -1518,6 +1539,7 @@ function resetView() {
   if (model) model.addEventListener('change', () => {
     S.model = Number(model.value);
     S.level = Math.min(S.level, cube().levels.length - 1);
+    if (cube().levels[S.level] === undefined) S.level = nativeLevel(cube());
     S.t = Math.min(S.t, nTimes() - 1);
     // The models here share a grid and a network, so the same cell or span
     // under a different model is exactly the comparison worth keeping.
@@ -1792,6 +1814,32 @@ def _layer_spec(
                     "codes": encode(quantize(frame.values, domain).ravel(), "uint8"),
                 }
             )
+        # A corridor rides in the level list so the reader switches to it
+        # with the same control they use for resolution - it is, from the
+        # viewer's side, another way of asking "at what granularity".
+        if layer.corridor is not None:
+            cf = layer.corridor
+            ids = [str(c) for c in cf.cells]
+            key = hashlib.sha1("\u0000".join(ids).encode()).hexdigest()[:16]
+            if key not in registry:
+                rings = cf.boundaries()
+                registry[key] = {
+                    "resolution": sorted(cf.resolutions)[0],
+                    "nCells": int(cf.n_cells),
+                    "cells": ids,
+                    "rings": encode(rings.reshape(len(rings), -1), "float32"),
+                    "ringLength": int(rings.shape[1]),
+                }
+            levels.append(
+                {
+                    "resolution": sorted(cf.resolutions)[0],
+                    "nCells": int(cf.n_cells),
+                    "grid": key,
+                    "kind": "corridor",
+                    "codes": encode(quantize(cf.values, domain).ravel(), "uint8"),
+                }
+            )
+
         network = None
         if layer.network is not None:
             net = layer.network

@@ -94,15 +94,43 @@ class PointLayer(Layer):
     radius_m: float = 400.0
     color: str = "#2a78d6"
     radius_by_value: bool = False
+    radius_domain: tuple[float, float] | None = None
+    """``(zero, full)`` value range for :attr:`radius_by_value`, where
+    ``full`` is the value drawn at :attr:`radius_m`.
+
+    Pass the same domain to every layer on a map whose markers are meant to
+    be compared. Left as ``None`` each layer takes its own maximum, so a
+    150 MW site in a layer that tops out at 150 draws the same ink as a
+    60 MW site in a layer that tops out at 60 - and splitting a fleet into
+    one layer per technology is the usual way to end up there.
+    """
+    min_radius_m: float = 0.0
+    """Floor on the drawn radius, in meters. Zero keeps area exactly
+    proportional to value; anything larger trades that proportionality for
+    making the smallest features visible, and inflates them."""
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.frame is None:
             raise ValueError("PointLayer requires a frame")
+        self.frame = self.frame.finite()
         if self.radius_m <= 0:
             raise ValueError("radius_m must be positive")
-        if self.radius_by_value and self.frame.values is None:
-            raise ValueError("radius_by_value needs values on the frame")
+        if self.min_radius_m < 0 or self.min_radius_m > self.radius_m:
+            raise ValueError("min_radius_m must lie in [0, radius_m]")
+        if self.radius_by_value:
+            if self.frame.values is None:
+                raise ValueError("radius_by_value needs values on the frame")
+            finite = self.frame.values[np.isfinite(self.frame.values)]
+            if finite.size and finite.min() < 0:
+                raise ValueError(
+                    "radius_by_value encodes magnitude as area, which cannot represent a "
+                    "negative value; use a diverging color scale for signed data"
+                )
+            if self.radius_domain is not None:
+                lo, hi = self.radius_domain
+                if not hi > lo:
+                    raise ValueError(f"radius_domain must be increasing, got {self.radius_domain}")
 
     def colors(self) -> np.ndarray | None:
         """Per-point RGBA when a scale is given, else ``None`` for a flat color.
@@ -121,14 +149,32 @@ class PointLayer(Layer):
         return self.scale.to_rgba(self.frame.values, alpha=int(self.opacity * 255))
 
     def radii(self) -> np.ndarray:
+        """Per-point radius in meters, with **area** proportional to value.
+
+        Area carries magnitude, so twice the value is twice the ink. That
+        requires the scale to be anchored at zero, which is the part a
+        min-max normalization quietly breaks: mapping the layer's own
+        minimum to a non-zero floor makes the ratio between two markers
+        depend on what else happens to be in the layer, so the same pair of
+        values reads as 4x in one layer and 1.6x in another and neither is
+        the 2x the reader will infer.
+
+        Values above :attr:`radius_domain` are clamped rather than allowed to
+        exceed :attr:`radius_m`; non-finite values draw nothing.
+        """
         if not self.radius_by_value:
             return np.full(len(self.frame), self.radius_m, dtype=np.float32)
-        v = self.frame.values
-        lo, hi = float(np.nanmin(v)), float(np.nanmax(v))
-        t = np.zeros_like(v) if hi <= lo else (v - lo) / (hi - lo)
-        # area, not radius, carries magnitude: doubling the value should double
-        # the ink, and radius scaling would quadruple it.
-        return (self.radius_m * np.sqrt(0.25 + 0.75 * t)).astype(np.float32)
+        v = np.asarray(self.frame.values, dtype=float)
+        if self.radius_domain is not None:
+            lo, hi = (float(x) for x in self.radius_domain)
+        else:
+            finite = v[np.isfinite(v)]
+            lo, hi = 0.0, float(finite.max()) if finite.size else 1.0
+        if hi <= lo:
+            hi = lo + 1.0
+        frac = np.clip((np.nan_to_num(v, nan=lo) - lo) / (hi - lo), 0.0, 1.0)
+        r = self.min_radius_m + (self.radius_m - self.min_radius_m) * np.sqrt(frac)
+        return np.where(np.isfinite(v), r, 0.0).astype(np.float32)
 
     def bounds(self):
         return self.frame.bounds()
@@ -192,6 +238,18 @@ class CubeLayer(Layer):
     resolutions: tuple[int, ...] = ()
     coarsen_how: str = "max"
     network: NetworkCubeFrame | None = None
+    corridor: CubeFrame | None = None
+    """The same model on cells that follow a line - a corridor snapped to
+    the asset rather than a grid laid over the country.
+
+    A national grid has to be coarse enough to cover a country. A corridor
+    covers a few per cent of it, so it can be an order of magnitude finer
+    for the same page: the cells that matter are the ones the conductor
+    passes through and their immediate neighbors, and everything else is
+    detail nobody is going to inspect.
+
+    Supplied rather than derived, because which cells a line touches is a
+    question about the line, not about the grid."""
     raster: RasterFrame | None = None
     """The same model on a regular grid, as pixels.
 
@@ -223,6 +281,18 @@ class CubeLayer(Layer):
             self.scale = sequential((lo, hi))
         if self.coarsen_how not in ("max", "mean"):
             raise ValueError(f"coarsen_how must be 'max' or 'mean', got {self.coarsen_how!r}")
+        if self.corridor is not None:
+            mine = [str(t) for t in self.frame.times]
+            theirs = [str(t) for t in self.corridor.times]
+            if theirs != mine:
+                raise ValueError(
+                    "the corridor and the grid must share a time axis, or switching "
+                    f"between them compares different moments: {len(theirs)} steps "
+                    f"against {len(mine)}"
+                )
+            own = sorted(self.corridor.resolutions)
+            if len(own) != 1:
+                raise ValueError(f"a corridor must be one resolution, got {own}")
         if self.raster is not None:
             if not self.raster.is_temporal:
                 raise ValueError(
@@ -313,6 +383,12 @@ class CubeLayer(Layer):
             else {
                 "points": self.network.n_points,
                 "segments": self.network.n_segments,
+            },
+            "corridor": None
+            if self.corridor is None
+            else {
+                "cells": self.corridor.n_cells,
+                "resolution": sorted(self.corridor.resolutions)[0],
             },
             "raster": None
             if self.raster is None
