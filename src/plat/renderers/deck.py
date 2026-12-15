@@ -1506,7 +1506,10 @@ function readHash() {
   const model = Number(p[0]);
   if (!(model >= 0 && model < CUBES.length)) return false;
   S.model = model;
-  S.level = Math.min(Math.max(Number(p[1]) || 0, 0), cube().levels.length - 1);
+  // Not clamped yet: the ceiling depends on the snap flag, which is read
+  // below, and the corridor goes finer than the grid does. Clamping here
+  // against the grid's count made a link to a snapped r8 come back as r7.
+  S.level = Math.max(Number(p[1]) || 0, 0);
   if (['hex', 'network', 'both', 'raster'].includes(p[2])) S.geometry = p[2];
   if (RAMPS[p[3]]) S.ramp = p[3];
   S.t = Math.min(Math.max(Number(p[4]) || 0, 0), nTimes() - 1);
