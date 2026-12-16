@@ -188,6 +188,14 @@ _TEMPLATE = """<!doctype html>
                           margin-top: 7px; font-size: 11px; color: __MUTED__; }
   #compute-out .bandkey i { width: 14px; height: 10px; border-radius: 2px;
                             display: inline-block; }
+  #compute-report h3 { margin: 10px 0 3px; font-size: 10.5px; letter-spacing: .05em;
+                       text-transform: uppercase; color: __MUTED__; }
+  #compute-report .srow { display: flex; justify-content: space-between; gap: 10px;
+                          padding: 2px 0; font-size: 12px;
+                          font-variant-numeric: tabular-nums; }
+  #compute-report .srow span:first-child { color: __MUTED__; }
+  #compute-report .gnote { margin: 1px 0 4px; font-size: 10.5px; color: __MUTED__; }
+  #compute-report .gnote.lead { margin: 0 0 5px; }
   #compute-select { display: none; margin-top: 10px; padding-top: 9px;
                     border-top: 2px solid __ACCENT__; }
   #compute-select.on { display: block; }
@@ -739,6 +747,21 @@ function renderSelection(r) {
     (r.sub ? `<p class="sub">${r.sub}</p>` : '') + groups;
 }
 
+// A model that only returns a headline is asking to be believed. The
+// report is where it shows the distribution behind the headline.
+function renderReport(res) {
+  const el = document.getElementById('compute-report');
+  if (!el) return;
+  if (!res || !res.report || !res.report.length) { el.innerHTML = ''; return; }
+  el.innerHTML = res.report.map(g => {
+    const rows = (g.rows || []).map(([k, v, note]) =>
+      `<div class="srow"><span>${k}</span><span>${v}</span></div>` +
+      (note ? `<p class="gnote">${note}</p>` : '')).join('');
+    return (g.title ? `<h3>${g.title}</h3>` : '') +
+      (g.note ? `<p class="gnote lead">${g.note}</p>` : '') + rows;
+  }).join('');
+}
+
 function renderComputeOut(res, ms) {
   const out = document.getElementById('compute-out');
   if (!out) return;
@@ -776,7 +799,13 @@ function syncEquipment() {
     const k = b.dataset.badge;
     b.setAttribute('aria-pressed', String(S.badges.has(k)));
     const slot = b.querySelector(`[data-count="${k}"]`);
-    if (slot) slot.textContent = (tally[k] || 0).toLocaleString();
+    if (slot) {
+      // Once a model has run, the count a reader wants is not how many
+      // assets hold this equipment but how much is riding on them.
+      const extra = COMPUTE.badgeRows && COMPUTE.badgeRows[k];
+      slot.textContent = extra || (tally[k] || 0).toLocaleString();
+      slot.title = extra ? `${(tally[k] || 0).toLocaleString()} assets` : '';
+    }
     b.disabled = !tally[k];
     b.style.opacity = tally[k] ? '' : '.45';
   });
@@ -845,11 +874,21 @@ function structureRows(rec, range) {
   for (let i = 0; i < kit.length; i++) {
     if ((kit[i] || []).length && !code.has(i)) code.set(i, 0);
   }
+  // Same rule for anything a model has flagged. An asset does not stop
+  // being the one at risk because today's hazard happens to sit under
+  // the floor - that is exactly the day somebody needs to find it.
+  if (COMPUTE.points) {
+    for (const i of COMPUTE.points) if (!code.has(i)) code.set(i, 0);
+  }
   const rows = [];
   for (const [i, c] of code) {
     const keys = kit[i] || [];
+    // Two ways a structure can be picked out: by the equipment key, and
+    // by the model having flagged it. Both mean "look here", so they
+    // share the emphasis rather than competing for it.
+    const flagged = COMPUTE.points && COMPUTE.points.has(i);
     const picked = S.badges.size === 0
-      ? 'base'
+      ? (COMPUTE.points ? (flagged ? 'on' : 'dim') : 'base')
       : keys.some(k => S.badges.has(k)) ? 'on' : 'dim';
     rows.push({i, code: c, key: net.pointSymbols[i], picked});
   }
@@ -2151,9 +2190,14 @@ function resetView() {
           rings: dissolve(b.cells),
         }));
         COMPUTE.assets = res.assets || null;
+        COMPUTE.points = (res.assets && res.assets.points)
+          ? new Set(res.assets.points) : null;
+        COMPUTE.badgeRows = (res.assets && res.assets.badgeRows) || null;
         COMPUTE.stale = false;
         COMPUTE.stamp = (COMPUTE.stamp || 0) + 1;
         renderComputeOut(res, ms);
+        renderReport(res);
+        syncEquipment();
         if (st) st.textContent = `${ms} ms`;
         runBtn.disabled = false;
         draw();
@@ -2892,6 +2936,7 @@ def _compute_html(compute: Compute | None) -> str:
         '<span id="compute-state"></span>'
         f"{note}"
         '<div id="compute-out"></div>'
+        '<div id="compute-report"></div>'
         '<div id="compute-select"></div>'
         "</div>"
     )
