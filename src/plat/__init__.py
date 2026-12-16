@@ -17,13 +17,24 @@ from plat.data import (
     PointFrame,
     RasterFrame,
 )
-from plat.layers import CubeLayer, HexLayer, Legend, PathLayer, PointLayer, RasterLayer
+from plat.layers import (
+    Compute,
+    CubeLayer,
+    HexLayer,
+    Legend,
+    Param,
+    PathLayer,
+    PointLayer,
+    RasterLayer,
+)
 from plat.map import Map
 from plat.palette import categorical, diverging, sequential
 from plat.renderers import available, resolve
 
 __version__ = "0.1.1"
 __all__ = [
+    "Compute",
+    "Param",
     "CubeFrame",
     "NetworkCubeFrame",
     "RasterFrame",

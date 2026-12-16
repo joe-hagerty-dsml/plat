@@ -473,3 +473,44 @@ def test_what_an_asset_is_and_what_is_inside_it_are_separate_catalogs():
     )
     assert net.point_symbols == ["tower"]
     assert net.point_badges is None
+
+
+# ------------------------------------------------------------------ compute
+def test_a_compute_model_must_define_the_entry_point():
+    from plat import Compute
+
+    with pytest.raises(ValueError, match="platCompute"):
+        Compute(source="function somethingElse() {}")
+
+
+def test_a_param_must_start_inside_its_own_range():
+    from plat import Param
+
+    with pytest.raises(ValueError, match="outside"):
+        Param("rate", "rate", 5.0, 0.0, 1.0)
+
+
+def test_a_param_key_has_to_be_usable_as_one():
+    from plat import Param
+
+    with pytest.raises(ValueError, match="identifier"):
+        Param("fault rate", "fault rate", 0.5, 0.0, 1.0)
+
+
+def test_two_params_cannot_share_a_key():
+    from plat import Compute, Param
+
+    with pytest.raises(ValueError, match="duplicate"):
+        Compute(
+            source="function platCompute() { return {}; }",
+            params=[Param("a", "a", 1, 0, 2), Param("a", "b", 1, 0, 2)],
+        )
+
+
+def test_the_fallback_refuses_a_model_rather_than_dropping_it():
+    """Silently rendering the same map minus its central control would
+    hand a reader a page whose model never existed."""
+    from plat.renderers import folium_
+
+    with pytest.raises(ValueError, match="cannot run a Compute model"):
+        folium_.render([], title="t", compute=object())

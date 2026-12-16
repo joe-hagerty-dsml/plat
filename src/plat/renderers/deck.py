@@ -21,6 +21,7 @@ from typing import Any
 
 from plat.data import QUANTIZE_LEVELS
 from plat.layers import (
+    Compute,
     CubeLayer,
     HexLayer,
     Layer,
@@ -146,6 +147,34 @@ _TEMPLATE = """<!doctype html>
   /* The equipment key. A legend that only names things is a lookup table;
      this one is the control for finding them, so every row has to look
      pressable and has to show what pressing it did. */
+  /* The model panel sits under the controls, on the side the reader is
+     already changing things from. */
+  #compute { top: 14px; right: 14px; max-width: 20rem; display: none; }
+  body.has-compute #compute { display: block; position: absolute; }
+  body.has-compute #controls { top: auto; bottom: 18px; max-height: 58vh; }
+  #compute h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .06em;
+                text-transform: uppercase; color: __MUTED__; }
+  #compute .prow { display: grid; grid-template-columns: 1fr auto;
+                   gap: 2px 8px; margin-bottom: 7px; font-size: 12px; }
+  #compute .prow label { color: __MUTED__; }
+  #compute .prow output { font-variant-numeric: tabular-nums; font-size: 11px; }
+  #compute .prow input { grid-column: 1 / -1; width: 100%; accent-color: __ACCENT__; }
+  #compute .prow .ph { grid-column: 1 / -1; font-size: 10.5px; color: __MUTED__; }
+  #compute button { padding: 6px 13px; border: 1px solid __ACCENT__; border-radius: 8px;
+                    background: __ACCENT__; color: #fff; font: inherit; font-size: 12px;
+                    cursor: pointer; }
+  #compute button[disabled] { opacity: .55; cursor: progress; }
+  #compute #compute-state { margin-left: 9px; font-size: 11px; color: __MUTED__;
+                            font-variant-numeric: tabular-nums; }
+  #compute-out { margin-top: 9px; font-size: 12px; }
+  #compute-out .srow { display: flex; justify-content: space-between; gap: 10px;
+                       padding: 2px 0; border-top: 1px solid __GRID__;
+                       font-variant-numeric: tabular-nums; }
+  #compute-out .srow span:first-child { color: __MUTED__; }
+  #compute-out .bandkey { display: flex; align-items: center; gap: 6px;
+                          margin-top: 7px; font-size: 11px; color: __MUTED__; }
+  #compute-out .bandkey i { width: 14px; height: 10px; border-radius: 2px;
+                            display: inline-block; }
   #equipment { max-width: 19rem; }
   #equipment h2 { margin: 0 0 7px; font-size: 11px; letter-spacing: .06em;
                   text-transform: uppercase; color: __MUTED__; }
@@ -310,6 +339,15 @@ _TEMPLATE = """<!doctype html>
 __EQUIPMENT_HTML__
 __LEGEND_HTML__</div>
 __CONTROLS_HTML__
+__COMPUTE_HTML__
+<script>
+// The caller's model, in its own tag and ahead of the viewer's. Ahead,
+// because the viewer only shows the run button if platCompute is already
+// defined - checking for a function that a later tag has not evaluated
+// yet leaves the panel hidden on a page that has one. Its own tag,
+// because a syntax error in a model should not take the viewer with it.
+__COMPUTE_JS__
+</script>
 <script>
 const SPEC = __SPEC__;
 const RAMPS = __RAMPS__;
@@ -640,6 +678,20 @@ function pointLayers(rec, range, faded, idSuffix) {
   })];
 }
 
+function renderComputeOut(res, ms) {
+  const out = document.getElementById('compute-out');
+  if (!out) return;
+  const rows = (res.summary || []).map(
+    ([k, v]) => `<div class="srow"><span>${k}</span><span>${v}</span></div>`).join('');
+  const keys = (res.bands || []).map(b => {
+    const c = b.line || b.fill || [0, 0, 0, 255];
+    return '<div class="bandkey">' +
+      `<i style="background:rgba(${c[0]},${c[1]},${c[2]},${(c[3] ?? 255) / 255})"></i>` +
+      `<span>${b.label}</span></div>`;
+  }).join('');
+  out.innerHTML = rows + keys;
+}
+
 function toggleBadge(key) {
   if (!key) return;
   if (S.badges.has(key)) S.badges.delete(key);
@@ -805,6 +857,75 @@ function structureLayers(rec, range, idSuffix) {
     getColor: d => d.code === 0 ? SPEC.mutedRGB : colorOf(d.code, d.picked === 'dim'),
     pickable: true,
   })));
+  return out;
+}
+
+// ------------------------------------------------------------- the model
+// A page that carries its inputs can carry the model too. The caller
+// supplies platCompute(ctx, params); everything here is the harness -
+// the data handed in, the polygons handed back, and the honesty that a
+// result on screen came from the knobs currently on screen.
+const COMPUTE = {bands: [], assets: null, params: {}, stale: true};
+
+function computeCtx() {
+  const c = cube();
+  return {
+    // Every model's codes, dequantized on demand rather than up front.
+    models: CUBES.map(x => x.name),
+    times: c.times,
+    // Cells of the level currently on screen, and a reader for any model.
+    cells: level().cells,
+    nCells: level().nCells,
+    codesFor: (modelIdx, kind) => codesFor(kind || 'hex', modelIdx, S.level),
+    decode: (code, modelIdx) => {
+      const m = CUBES[modelIdx === undefined ? S.model : modelIdx];
+      return decode(code, m.domain);
+    },
+    domainOf: i => CUBES[i].domain,
+    network: c.network,
+    level: level(),
+    h3: window.h3,
+    QUANT,
+  };
+}
+
+// A set of cell ids becomes one region. Dissolving matters: a corridor
+// drawn as six thousand separate hexagons reads as a texture, and the
+// thing being communicated is an area with an edge.
+function dissolve(cells) {
+  if (!window.h3 || !cells || !cells.length) return [];
+  try {
+    const multi = h3.cellsToMultiPolygon(cells, true);
+    return multi.map(poly => poly.map(ring => ring.map(p => [p[0], p[1]])));
+  } catch (err) {
+    return [];
+  }
+}
+
+function computeLayers() {
+  if (!COMPUTE.bands.length) return [];
+  const z = S.view === 'flat' ? 0 : altitude(S.t) + 40;
+  const out = [];
+  COMPUTE.bands.forEach((band, i) => {
+    if (!band.rings || !band.rings.length) return;
+    out.push(new deck.PolygonLayer({
+      id: `compute-band-${i}`,
+      data: band.rings,
+      getPolygon: d => d,
+      // Filled faintly and outlined firmly: the edge is the claim, the
+      // fill is only there to say which side of it you are on.
+      filled: true, stroked: true,
+      getFillColor: band.fill,
+      getLineColor: band.line,
+      getLineWidth: 2.2, lineWidthUnits: 'pixels',
+      getElevation: 0, extruded: false,
+      parameters: {depthTest: false},
+      pickable: false,
+      positionFormat: 'XY',
+      updateTriggers: {getFillColor: [i], getPolygon: [COMPUTE.stamp]},
+      getPolygonOffset: () => [0, -2000],
+    }));
+  });
   return out;
 }
 
@@ -1152,7 +1273,9 @@ function draw() {
   const showsNetwork = CUBES.length && !!cube().network &&
                        (S.geometry === 'network' || S.geometry === 'both');
   const statics = STATIC.filter(spec => !(spec.standIn && showsNetwork));
-  DECK.setProps({layers: [...statics.map(buildStatic), ...buildCubeLayers()]});
+  DECK.setProps({
+    layers: [...statics.map(buildStatic), ...buildCubeLayers(), ...computeLayers()],
+  });
 }
 
 // --------------------------------------------------------------- picking
@@ -1882,6 +2005,66 @@ function resetView() {
   document.querySelectorAll('#snap button').forEach(b =>
     b.addEventListener('click', () => setSnap(b.dataset.snap === '1')));
 
+  // ---------------------------------------------------------- the model
+  const runBtn = document.getElementById('compute-run');
+  if (runBtn && typeof platCompute === 'function') {
+    document.body.classList.add('has-compute');
+    const readParams = () => {
+      const out = {};
+      document.querySelectorAll('#compute [data-param]').forEach(el => {
+        out[el.dataset.param] = Number(el.value);
+        const o = document.getElementById('cpv-' + el.dataset.param);
+        if (o) o.textContent = el.value;
+      });
+      return out;
+    };
+    const markStale = () => {
+      COMPUTE.stale = true;
+      const st = document.getElementById('compute-state');
+      if (st && COMPUTE.bands.length) st.textContent = 'parameters changed';
+    };
+    document.querySelectorAll('#compute [data-param]').forEach(el => {
+      el.addEventListener('input', () => { readParams(); markStale(); });
+    });
+    const run = () => {
+      const st = document.getElementById('compute-state');
+      runBtn.disabled = true;
+      if (st) st.textContent = 'running…';
+      // Yield once so the disabled button and the label actually paint
+      // before a synchronous model blocks the thread for a second.
+      setTimeout(() => {
+        const t0 = performance.now();
+        let res = null, err = null;
+        try {
+          res = platCompute(computeCtx(), readParams());
+        } catch (e) {
+          err = e;
+        }
+        const ms = Math.round(performance.now() - t0);
+        if (err) {
+          if (st) st.textContent = 'failed';
+          const out = document.getElementById('compute-out');
+          if (out) out.innerHTML = `<p class="hint">${String(err.message || err)}</p>`;
+          runBtn.disabled = false;
+          return;
+        }
+        COMPUTE.bands = (res.bands || []).map(b => Object.assign({}, b, {
+          rings: dissolve(b.cells),
+        }));
+        COMPUTE.assets = res.assets || null;
+        COMPUTE.stale = false;
+        COMPUTE.stamp = (COMPUTE.stamp || 0) + 1;
+        renderComputeOut(res, ms);
+        if (st) st.textContent = `${ms} ms`;
+        runBtn.disabled = false;
+        draw();
+      }, 16);
+    };
+    runBtn.addEventListener('click', run);
+    readParams();
+    if (SPEC.computeAuto) run();
+  }
+
   document.querySelectorAll('#equipment [data-badge]').forEach(b =>
     b.addEventListener('click', () => toggleBadge(b.dataset.badge)));
   const equipClear = document.getElementById('equip-clear');
@@ -2576,6 +2759,32 @@ def _equipment_html(layers: list[Layer]) -> str:
     )
 
 
+def _compute_html(compute: Compute | None) -> str:
+    """The model panel: its knobs, its button, and where its answer lands."""
+    if compute is None:
+        return ""
+    rows = []
+    for p in compute.params:
+        hint = f'<span class="ph">{p.hint}</span>' if p.hint else ""
+        rows.append(
+            f'<div class="prow"><label for="cp-{p.key}">{p.label}</label>'
+            f'<input type="range" id="cp-{p.key}" data-param="{p.key}" '
+            f'min="{p.low}" max="{p.high}" step="{p.step}" value="{p.value}">'
+            f'<output id="cpv-{p.key}">{p.value:g}{p.unit}</output>{hint}</div>'
+        )
+    note = f'<p class="hint">{compute.note}</p>' if compute.note else ""
+    return (
+        '<div class="plat-panel" id="compute">'
+        f"<h2>{compute.title}</h2>"
+        f'<div class="params">{"".join(rows)}</div>'
+        f'<button type="button" id="compute-run">{compute.button}</button>'
+        '<span id="compute-state"></span>'
+        f"{note}"
+        '<div id="compute-out"></div>'
+        "</div>"
+    )
+
+
 def _legend_html(legends: list[Legend], mode: str, has_cube: bool = False) -> str:
     """Static stops for fixed layers; a live container when a cube is present.
 
@@ -2609,6 +2818,7 @@ def render(
     basemap: str = "auto",
     bounds: tuple[float, float, float, float] | None = None,
     legends: list[Legend] | None = None,
+    compute: Compute | None = None,
 ) -> str:
     """Return a complete HTML document."""
     if mode not in ("light", "dark"):
@@ -2673,6 +2883,7 @@ def render(
         "badgeFace": SURFACE[mode],
         "badgeOnFace": CATEGORICAL[mode][0],
         "badgeOrder": badge_order,
+        "computeAuto": bool(compute.auto_run) if compute else False,
         "accentRGB": list(hex_to_rgba(CATEGORICAL[mode][0])),
         "mutedRGB": list(hex_to_rgba(INK_MUTED[mode], 215)),
     }
@@ -2700,6 +2911,8 @@ def render(
         .replace("__CONTROLS_HTML__", _controls_html(layers))
         .replace("__READOUT_HTML__", _readout_html(layers))
         .replace("__EQUIPMENT_HTML__", _equipment_html(layers))
+        .replace("__COMPUTE_HTML__", _compute_html(compute))
+        .replace("__COMPUTE_JS__", compute.source if compute else "")
         .replace("__ACCENT__", CATEGORICAL[mode][0])
         .replace("__RAMPS__", json.dumps(ramp_payload, separators=(",", ":")))
         .replace("__SPEC__", json.dumps(spec, separators=(",", ":")))

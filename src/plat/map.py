@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from plat.data import union_bounds
-from plat.layers import HexLayer, Layer, Legend, RasterLayer
+from plat.layers import Compute, HexLayer, Layer, Legend, RasterLayer
 from plat.renderers import render as _render
 
 
@@ -35,6 +35,8 @@ class Map:
     renderer: str = "auto"
     basemap: str = "auto"
     layers: list[Layer] = field(default_factory=list)
+    compute: Compute | None = None
+    """A model the reader can run in the browser against this page's data."""
     legends: list[Legend] = field(default_factory=list)
     _rendered_with: str | None = field(default=None, init=False, repr=False)
 
@@ -69,6 +71,7 @@ class Map:
             basemap=self.basemap,
             bounds=self.bounds(),
             legends=self.legends,
+            compute=self.compute,
         )
         self._rendered_with = name
         return html

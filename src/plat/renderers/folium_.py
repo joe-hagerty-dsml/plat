@@ -51,8 +51,19 @@ def render(
     bounds: tuple[float, float, float, float] | None = None,
     legends: list[Legend] | None = None,
     max_features: int = FEATURE_WARN_LIMIT,
+    compute=None,
 ) -> str:
     """Return a complete HTML document, drawn with Leaflet."""
+    if compute is not None:
+        # Refused rather than dropped. The fallback exists for machines
+        # without a working GPU, and silently returning the same map minus
+        # its model would hand that reader a page whose central control is
+        # missing with no indication that it ever existed.
+        raise ValueError(
+            "the folium fallback cannot run a Compute model; it has no layer "
+            "to draw the result on. Render with the deck renderer, or drop "
+            "Map.compute for the fallback build."
+        )
     if not HAVE_FOLIUM:  # pragma: no cover
         raise ImportError("the folium renderer requires folium: pip install 'plat[folium]'")
     if mode not in ("light", "dark"):

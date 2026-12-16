@@ -505,3 +505,84 @@ class Legend:
     @classmethod
     def from_scale(cls, title: str, scale: ColorScale, unit: str = "", n: int = 5) -> Legend:
         return cls(title=title, stops=scale.legend_stops(n), unit=unit)
+
+
+@dataclass
+class Param:
+    """One knob on a :class:`Compute` panel.
+
+    A model with hidden parameters is a model whose answer cannot be
+    argued with. Every number the caller's code reads comes from one of
+    these, so the reader can see what it was and move it.
+    """
+
+    key: str
+    label: str
+    value: float
+    low: float
+    high: float
+    step: float = 0.0
+    unit: str = ""
+    hint: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.key.isidentifier():
+            raise ValueError(f"param key must be an identifier, got {self.key!r}")
+        if not self.low < self.high:
+            raise ValueError(f"param {self.key!r} needs low < high")
+        if not self.low <= self.value <= self.high:
+            raise ValueError(
+                f"param {self.key!r} starts at {self.value}, outside [{self.low}, {self.high}]"
+            )
+        if self.step <= 0:
+            self.step = (self.high - self.low) / 100.0
+
+
+@dataclass
+class Compute:
+    """A model the reader can run, in the browser, on the data already there.
+
+    A published map is normally the output of a model somebody else ran
+    with parameters the reader cannot see or change. This is the other
+    arrangement: the page carries the inputs, the caller supplies the
+    model as source, and the reader runs it and watches the answer move.
+
+    The source must define ``platCompute(ctx, params)`` and return
+    ``{bands, assets, summary}``:
+
+    * ``bands`` - a list of ``{label, cells, color}``, each a set of H3
+      cell ids that the viewer dissolves into polygons. Dissolving rather
+      than drawing hexagons is the point: a risk corridor is a region, and
+      a region drawn as six thousand separate cells reads as a texture.
+    * ``assets`` - optional ``{points: [...], segments: [...]}`` of indices
+      to emphasize, for "and these are the assets inside it".
+    * ``summary`` - rows of ``[label, value]`` shown under the button.
+
+    ``ctx`` gives the model the page's own arrays - hazard codes by model,
+    the network, the cell lists - so the computation is over exactly the
+    data the reader is looking at rather than a second copy of it.
+    """
+
+    source: str
+    title: str = "model"
+    button: str = "run"
+    params: list[Param] = field(default_factory=list)
+    note: str = ""
+    auto_run: bool = False
+
+    def __post_init__(self) -> None:
+        if "platCompute" not in self.source:
+            raise ValueError("Compute.source must define platCompute(ctx, params)")
+        seen = set()
+        for p in self.params:
+            if p.key in seen:
+                raise ValueError(f"duplicate param key {p.key!r}")
+            seen.add(p.key)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "kind": "compute",
+            "title": self.title,
+            "params": [p.key for p in self.params],
+            "bytes": len(self.source),
+        }
