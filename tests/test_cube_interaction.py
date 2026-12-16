@@ -514,3 +514,25 @@ def test_the_fallback_refuses_a_model_rather_than_dropping_it():
 
     with pytest.raises(ValueError, match="cannot run a Compute model"):
         folium_.render([], title="t", compute=object())
+
+
+def test_a_discrete_param_pins_its_own_range():
+    """Choices are an index, so low/high/step are not the caller's to set."""
+    from plat import Param
+
+    p = Param("driver", "driver", 1, 0, 99, choices=("spot", "cumulative", "both"))
+    assert (p.low, p.high, p.step) == (0.0, 2.0, 1.0)
+
+
+def test_a_discrete_param_must_start_on_one_of_them():
+    from plat import Param
+
+    with pytest.raises(ValueError, match="not one of"):
+        Param("driver", "driver", 5, 0, 1, choices=("a", "b"))
+
+
+def test_one_choice_is_not_a_choice():
+    from plat import Param
+
+    with pytest.raises(ValueError, match="at least two choices"):
+        Param("driver", "driver", 0, 0, 1, choices=("only",))

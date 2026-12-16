@@ -164,6 +164,14 @@ _TEMPLATE = """<!doctype html>
   #compute .prow label { color: __MUTED__; }
   #compute .prow output { font-variant-numeric: tabular-nums; font-size: 11px; }
   #compute .prow input { grid-column: 1 / -1; width: 100%; accent-color: __ACCENT__; }
+  #compute .prow .choice { grid-column: 1 / -1; display: flex; margin: 2px 0 1px; }
+  #compute .prow .choice button { flex: 1; padding: 4px 6px; font-size: 11px;
+                                  border: 1px solid __GRID__; background: none;
+                                  color: __MUTED__; border-radius: 0; }
+  #compute .prow .choice button:first-child { border-radius: 7px 0 0 7px; }
+  #compute .prow .choice button:last-child { border-radius: 0 7px 7px 0; }
+  #compute .prow .choice button[aria-pressed="true"] { background: __ACCENT__;
+                                  color: #fff; border-color: __ACCENT__; }
   #compute .prow .ph { grid-column: 1 / -1; font-size: 10.5px; color: __MUTED__; }
   #compute button { padding: 6px 13px; border: 1px solid __ACCENT__; border-radius: 8px;
                     background: __ACCENT__; color: #fff; font: inherit; font-size: 12px;
@@ -2103,6 +2111,20 @@ function resetView() {
     document.querySelectorAll('#compute [data-param]').forEach(el => {
       el.addEventListener('input', () => { readParams(); markStale(); });
     });
+    document.querySelectorAll('#compute [data-choice]').forEach(b => {
+      b.addEventListener('click', () => {
+        const key = b.dataset.choice;
+        document.querySelectorAll(`#compute [data-choice="${key}"]`).forEach(o =>
+          o.setAttribute('aria-pressed', String(o === b)));
+        const hidden = document.querySelector(`#compute input[data-param="${key}"]`);
+        if (hidden) hidden.value = b.dataset.value;
+        readParams();
+        markStale();
+        // A discrete choice is a different question, not a nudge to the
+        // same one, so it re-runs rather than waiting to be told again.
+        run();
+      });
+    });
     const run = () => {
       const st = document.getElementById('compute-state');
       runBtn.disabled = true;
@@ -2843,6 +2865,18 @@ def _compute_html(compute: Compute | None) -> str:
     rows = []
     for p in compute.params:
         hint = f'<span class="ph">{p.hint}</span>' if p.hint else ""
+        if p.choices:
+            buttons = "".join(
+                f'<button type="button" data-choice="{p.key}" data-value="{i}" '
+                f'aria-pressed="{str(i == int(p.value)).lower()}">{name}</button>'
+                for i, name in enumerate(p.choices)
+            )
+            rows.append(
+                f'<div class="prow"><label>{p.label}</label>'
+                f'<input type="hidden" data-param="{p.key}" value="{int(p.value)}">'
+                f'<div class="seg choice">{buttons}</div>{hint}</div>'
+            )
+            continue
         rows.append(
             f'<div class="prow"><label for="cp-{p.key}">{p.label}</label>'
             f'<input type="range" id="cp-{p.key}" data-param="{p.key}" '

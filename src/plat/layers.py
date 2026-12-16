@@ -524,10 +524,26 @@ class Param:
     step: float = 0.0
     unit: str = ""
     hint: str = ""
+    choices: tuple[str, ...] = ()
+    """Names for a discrete knob, drawn as a segmented control.
+
+    The model still receives a number - the index of the chosen option -
+    because a parameter that arrives as a string invites a typo nobody
+    catches until the answer is wrong."""
 
     def __post_init__(self) -> None:
         if not self.key.isidentifier():
             raise ValueError(f"param key must be an identifier, got {self.key!r}")
+        if self.choices:
+            if len(self.choices) < 2:
+                raise ValueError(f"param {self.key!r} needs at least two choices")
+            self.low, self.high, self.step = 0.0, float(len(self.choices) - 1), 1.0
+            if self.value not in range(len(self.choices)):
+                raise ValueError(
+                    f"param {self.key!r} starts at {self.value}, which is not one of "
+                    f"{len(self.choices)} choices"
+                )
+            return
         if not self.low < self.high:
             raise ValueError(f"param {self.key!r} needs low < high")
         if not self.low <= self.value <= self.high:
