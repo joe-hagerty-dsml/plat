@@ -149,7 +149,12 @@ _TEMPLATE = """<!doctype html>
      pressable and has to show what pressing it did. */
   /* The model panel sits under the controls, on the side the reader is
      already changing things from. */
-  #compute { top: 14px; right: 14px; max-width: 20rem; display: none; }
+  /* Capped and scrollable. Seven sliders, a summary and a selection add
+     up to more than a laptop viewport, and the selection is appended at
+     the bottom - so without this, clicking a region renders its answer
+     off the bottom of the screen and looks like nothing happened. */
+  #compute { top: 14px; right: 14px; max-width: 20rem; display: none;
+             max-height: calc(100% - 28px); overflow-y: auto; }
   body.has-compute #compute { display: block; position: absolute; }
   body.has-compute #controls { top: auto; bottom: 18px; max-height: 58vh; }
   #compute h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .06em;
@@ -175,6 +180,19 @@ _TEMPLATE = """<!doctype html>
                           margin-top: 7px; font-size: 11px; color: __MUTED__; }
   #compute-out .bandkey i { width: 14px; height: 10px; border-radius: 2px;
                             display: inline-block; }
+  #compute-select { display: none; margin-top: 10px; padding-top: 9px;
+                    border-top: 2px solid __ACCENT__; }
+  #compute-select.on { display: block; }
+  #compute-select h2 { margin: 0 0 2px; font-size: 13px; text-transform: none;
+                       letter-spacing: 0; color: __INK__; }
+  #compute-select .sub { margin: 0 0 7px; font-size: 11px; color: __MUTED__; }
+  #compute-select h3 { margin: 9px 0 3px; font-size: 10.5px; letter-spacing: .05em;
+                       text-transform: uppercase; color: __MUTED__; }
+  #compute-select .srow { display: flex; justify-content: space-between; gap: 10px;
+                          padding: 2px 0; font-size: 12px;
+                          font-variant-numeric: tabular-nums; }
+  #compute-select .srow span:first-child { color: __MUTED__; }
+  #compute-select .gnote { margin: 1px 0 4px; font-size: 10.5px; color: __MUTED__; }
   #equipment { max-width: 19rem; }
   #equipment h2 { margin: 0 0 7px; font-size: 11px; letter-spacing: .06em;
                   text-transform: uppercase; color: __MUTED__; }
@@ -678,6 +696,41 @@ function pointLayers(rec, range, faded, idSuffix) {
   })];
 }
 
+// Selecting a region asks the model about it. plat does not know what a
+// corridor means, so the question goes back to whoever defined one.
+function selectBand(i) {
+  COMPUTE.selected = COMPUTE.selected === i ? null : i;
+  const panel = document.getElementById('compute-select');
+  if (panel) {
+    if (COMPUTE.selected === null || typeof platComputeSelect !== 'function') {
+      panel.innerHTML = '';
+      panel.classList.remove('on');
+    } else {
+      let r = null;
+      try {
+        r = platComputeSelect(COMPUTE.selected, computeCtx());
+      } catch (err) {
+        r = {title: 'selection failed', groups: [{rows: [['error', String(err.message || err)]]}]};
+      }
+      panel.innerHTML = r ? renderSelection(r) : '';
+      panel.classList.toggle('on', !!r);
+      if (r) panel.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+    }
+  }
+  draw();
+}
+
+function renderSelection(r) {
+  const groups = (r.groups || []).map(g => {
+    const rows = (g.rows || []).map(([k, v, note]) =>
+      `<div class="srow"><span>${k}</span><span>${v}</span></div>` +
+      (note ? `<p class="gnote">${note}</p>` : '')).join('');
+    return (g.title ? `<h3>${g.title}</h3>` : '') + rows;
+  }).join('');
+  return `<h2>${r.title || 'selection'}</h2>` +
+    (r.sub ? `<p class="sub">${r.sub}</p>` : '') + groups;
+}
+
 function renderComputeOut(res, ms) {
   const out = document.getElementById('compute-out');
   if (!out) return;
@@ -873,6 +926,10 @@ function computeCtx() {
     // Every model's codes, dequantized on demand rather than up front.
     models: CUBES.map(x => x.name),
     times: c.times,
+    // The step on the clock, so a model can report "here, now" alongside
+    // whatever it computes over the whole window.
+    t: S.t,
+    modelIndex: S.model,
     // Cells of the level currently on screen, and a reader for any model.
     cells: level().cells,
     nCells: level().nCells,
@@ -910,19 +967,29 @@ function computeLayers() {
     if (!band.rings || !band.rings.length) return;
     out.push(new deck.PolygonLayer({
       id: `compute-band-${i}`,
-      data: band.rings,
-      getPolygon: d => d,
+      // Each ring carries which band it belongs to, so a click on a
+      // shape can be answered about the set it came from rather than
+      // about the ring the pointer happened to land in.
+      data: band.rings.map(r => ({ring: r, band: i})),
+      getPolygon: d => d.ring,
       // Filled faintly and outlined firmly: the edge is the claim, the
       // fill is only there to say which side of it you are on.
       filled: true, stroked: true,
-      getFillColor: band.fill,
+      getFillColor: COMPUTE.selected === i
+        ? [band.line[0], band.line[1], band.line[2], 90]
+        : band.fill,
       getLineColor: band.line,
-      getLineWidth: 2.2, lineWidthUnits: 'pixels',
+      getLineWidth: COMPUTE.selected === i ? 4.0 : 2.2, lineWidthUnits: 'pixels',
       getElevation: 0, extruded: false,
       parameters: {depthTest: false},
-      pickable: false,
+      // A corridor nobody can interrogate is a picture of an answer.
+      pickable: true,
       positionFormat: 'XY',
-      updateTriggers: {getFillColor: [i], getPolygon: [COMPUTE.stamp]},
+      updateTriggers: {
+        getFillColor: [i, COMPUTE.selected],
+        getLineWidth: [i, COMPUTE.selected],
+        getPolygon: [COMPUTE.stamp],
+      },
       getPolygonOffset: () => [0, -2000],
     }));
   });
@@ -1193,6 +1260,12 @@ const DECK = new deck.DeckGL({
   mapStyle: SPEC.basemap,
   initialViewState: VIEW,
   controller: true,
+  // Clicks are aimed by hand, and half the things worth clicking here are
+  // thin: a span is two pixels wide and a risk corridor can be narrower
+  // than a fingertip. At deck's default radius of zero, picking one is a
+  // test of aim rather than of intent - DECK.pickObject at radius 0
+  // returned nothing on a corridor the cursor was visibly inside.
+  pickingRadius: 5,
   layers: [],
   onClick: info => { onPick(info); },
   onViewStateChange: ({viewState}) => {
@@ -1578,6 +1651,10 @@ function codesFor(kind, modelIdx, levelIdx) {
 
 function onPick(info) {
   if (!info || info.index < 0 || !info.layer) { S.pinned = null; renderReadout(); return; }
+  if (info.layer.id.startsWith('compute-band-') && info.object) {
+    selectBand(info.object.band);
+    return;
+  }
   // A structure symbol is drawn from its own row list rather than from
   // the record stream, so it carries the point index on the object
   // instead of in the index.
@@ -2781,6 +2858,7 @@ def _compute_html(compute: Compute | None) -> str:
         '<span id="compute-state"></span>'
         f"{note}"
         '<div id="compute-out"></div>'
+        '<div id="compute-select"></div>'
         "</div>"
     )
 
