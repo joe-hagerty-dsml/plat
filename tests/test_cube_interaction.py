@@ -540,3 +540,25 @@ def test_one_choice_is_not_a_choice():
 
     with pytest.raises(ValueError, match="at least two choices"):
         Param("driver", "driver", 0, 0, 1, choices=("only",))
+
+
+def test_a_multi_param_is_a_bitmask_over_its_choices():
+    from plat import Param
+
+    p = Param("perils", "perils", 5, 0, 1, choices=("a", "b", "c"), multi=True)
+    assert (p.low, p.high, p.step) == (0.0, 7.0, 1.0)
+
+
+def test_a_multi_param_cannot_start_with_nothing_selected():
+    """A model asked to run on no inputs has no answer to give."""
+    from plat import Param
+
+    with pytest.raises(ValueError, match="nothing selected"):
+        Param("perils", "perils", 0, 0, 1, choices=("a", "b"), multi=True)
+
+
+def test_a_bitmask_cannot_carry_more_than_it_can_hold():
+    from plat import Param
+
+    with pytest.raises(ValueError, match="bitmask carries 30"):
+        Param("many", "many", 1, 0, 1, choices=tuple(f"c{i}" for i in range(31)), multi=True)

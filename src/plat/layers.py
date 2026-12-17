@@ -531,6 +531,14 @@ class Param:
     step: float = 0.0
     unit: str = ""
     hint: str = ""
+    multi: bool = False
+    """Draw ``choices`` as a set of independent toggles, not one pick.
+
+    The model receives a bitmask: choice *i* is in the set when bit *i*
+    of the value is set. A bitmask rather than a list because every other
+    parameter arrives as a number and the hash that restores a view is a
+    row of numbers - one parameter that is secretly an array would have
+    to be special-cased in four places."""
     choices: tuple[str, ...] = ()
     """Names for a discrete knob, drawn as a segmented control.
 
@@ -544,6 +552,23 @@ class Param:
         if self.choices:
             if len(self.choices) < 2:
                 raise ValueError(f"param {self.key!r} needs at least two choices")
+            if self.multi:
+                if len(self.choices) > 30:
+                    raise ValueError(
+                        f"param {self.key!r} has {len(self.choices)} choices; a bitmask carries 30"
+                    )
+                self.low, self.high, self.step = 0.0, float(2 ** len(self.choices) - 1), 1.0
+                if not 0 <= self.value <= self.high:
+                    raise ValueError(
+                        f"param {self.key!r} starts at {self.value}, outside the "
+                        f"mask range 0 to {int(self.high)}"
+                    )
+                if not self.value:
+                    raise ValueError(
+                        f"param {self.key!r} starts with nothing selected; a model "
+                        "asked to run on no inputs has no answer to give"
+                    )
+                return
             self.low, self.high, self.step = 0.0, float(len(self.choices) - 1), 1.0
             if self.value not in range(len(self.choices)):
                 raise ValueError(

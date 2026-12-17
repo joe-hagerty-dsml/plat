@@ -178,6 +178,15 @@ _TEMPLATE = """<!doctype html>
   #compute .prow .choice button:last-child { border-radius: 0 7px 7px 0; }
   #compute .prow .choice button[aria-pressed="true"] { background: __ACCENT__;
                                   color: #fff; border-color: __ACCENT__; }
+  /* A set of independent toggles wraps rather than sharing one row: with
+     four or more of them a single row squeezes every label to nothing. */
+  #compute .prow .multi { grid-column: 1 / -1; display: flex; flex-wrap: wrap;
+                          gap: 3px; margin: 2px 0 1px; }
+  #compute .prow .multi button { padding: 3px 7px; font-size: 10.5px;
+                          border: 1px solid __GRID__; border-radius: 999px;
+                          background: none; color: __MUTED__; cursor: pointer; }
+  #compute .prow .multi button[aria-pressed="true"] { background: __ACCENT__;
+                          color: #fff; border-color: __ACCENT__; }
   #compute .prow .ph { grid-column: 1 / -1; font-size: 10.5px; color: __MUTED__; }
   #compute button { padding: 6px 13px; border: 1px solid __ACCENT__; border-radius: 8px;
                     background: __ACCENT__; color: #fff; font: inherit; font-size: 12px;
@@ -2228,6 +2237,24 @@ function resetView() {
     document.querySelectorAll('#compute [data-param]').forEach(el => {
       el.addEventListener('input', () => { readParams(); markStale(); });
     });
+    document.querySelectorAll('#compute [data-bit]').forEach(b => {
+      b.addEventListener('click', () => {
+        const key = b.dataset.bit;
+        const hidden = document.querySelector(`#compute input[data-param="${key}"]`);
+        if (!hidden) return;
+        const bit = 1 << Number(b.dataset.value);
+        let mask = Number(hidden.value) ^ bit;
+        // Never empty. A model asked to run on nothing has no answer, and
+        // silently re-running the previous set would be worse than
+        // refusing the click.
+        if (!mask) return;
+        hidden.value = mask;
+        b.setAttribute('aria-pressed', String(!!(mask & bit)));
+        readParams();
+        markStale();
+        run();
+      });
+    });
     document.querySelectorAll('#compute [data-choice]').forEach(b => {
       b.addEventListener('click', () => {
         const key = b.dataset.choice;
@@ -3009,6 +3036,19 @@ def _compute_html(compute: Compute | None) -> str:
     rows = []
     for p in compute.params:
         hint = f'<span class="ph">{p.hint}</span>' if p.hint else ""
+        if p.choices and p.multi:
+            mask = int(p.value)
+            buttons = "".join(
+                f'<button type="button" data-bit="{p.key}" data-value="{i}" '
+                f'aria-pressed="{str(bool(mask >> i & 1)).lower()}">{name}</button>'
+                for i, name in enumerate(p.choices)
+            )
+            rows.append(
+                f'<div class="prow"><label>{p.label}</label>'
+                f'<input type="hidden" data-param="{p.key}" value="{mask}">'
+                f'<div class="seg multi">{buttons}</div>{hint}</div>'
+            )
+            continue
         if p.choices:
             buttons = "".join(
                 f'<button type="button" data-choice="{p.key}" data-value="{i}" '
