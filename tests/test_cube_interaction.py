@@ -278,6 +278,7 @@ def test_every_control_the_panel_renders_is_actually_wired():
         "controls",
         "readout",
         "left-stack",
+        "right-stack",
         "coarse-note",
         "thr-val",
         "speed-val",

@@ -153,10 +153,9 @@ _TEMPLATE = """<!doctype html>
      up to more than a laptop viewport, and the selection is appended at
      the bottom - so without this, clicking a region renders its answer
      off the bottom of the screen and looks like nothing happened. */
-  #compute { top: 14px; right: 14px; max-width: 20rem; display: none;
-             max-height: calc(100% - 28px); overflow-y: auto; }
-  body.has-compute #compute { display: block; position: absolute; }
-  body.has-compute #controls { top: auto; bottom: 18px; max-height: 58vh; }
+  #compute { width: 270px; display: none; }
+  body.has-compute #compute { display: block; }
+
   #compute h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .06em;
                 text-transform: uppercase; color: __MUTED__; }
   #compute .prow { display: grid; grid-template-columns: 1fr auto;
@@ -247,8 +246,18 @@ _TEMPLATE = """<!doctype html>
   #legend h2, #controls h2 { margin: 0 0 6px; font-size: 11px; letter-spacing: .05em;
                text-transform: uppercase; color: __MUTED__; font-weight: 600; }
 
-  #controls { top: 14px; right: 14px; width: 270px; overflow-y: auto;
-              max-height: calc(100% - 28px); }
+  /* The right-hand column. With only the cube controls in it this is
+     exactly where they always sat; with a model panel too, the two stack
+     and the column scrolls. Overlaying them instead - which is what a
+     second absolutely-positioned panel does - buried the model chooser
+     completely, so a page with a model on it could not be leafed
+     through. */
+  #right-stack { position: absolute; top: 14px; right: 14px; z-index: 2;
+                 display: flex; flex-direction: column; gap: 10px;
+                 max-height: calc(100% - 28px); overflow-y: auto; }
+  #right-stack .plat-panel { position: relative; inset: auto; flex: 0 0 auto;
+                             max-height: none; }
+  #controls { width: 270px; }
   #controls .grp { margin: 0 0 11px; }
   #controls .grp:last-child { margin-bottom: 0; }
   #controls label { display: block; font-size: 11px; letter-spacing: .05em;
@@ -372,8 +381,8 @@ _TEMPLATE = """<!doctype html>
 <div id="left-stack">__READOUT_HTML__
 __EQUIPMENT_HTML__
 __LEGEND_HTML__</div>
-__CONTROLS_HTML__
-__COMPUTE_HTML__
+<div id="right-stack">__CONTROLS_HTML__
+__COMPUTE_HTML__</div>
 <script>
 // The caller's model, in its own tag and ahead of the viewer's. Ahead,
 // because the viewer only shows the run button if platCompute is already
