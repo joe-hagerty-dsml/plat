@@ -945,7 +945,9 @@ let FIG_N = 0;
 
 function figureHTML(spec) {
   const id = 'fig' + (++FIG_N);
-  FIGS[id] = {spec, rx: -0.38, ry: 0.72, sel: null};
+  const r0 = spec.fig === 'surface' ? {rx: -0.62, ry: 0.62}
+    : {rx: -0.38, ry: 0.72};
+  FIGS[id] = {spec, rx: r0.rx, ry: r0.ry, sel: null};
   const h = spec.height || 180;
   return '<div class="plat-fig" data-fig="' + id + '">' +
     '<div class="fig-head"><span>' + (spec.title || '') + '</span>' +
@@ -987,7 +989,9 @@ function drawFigure(id) {
 // A unit cube, rotated and projected. Mild perspective rather than none,
 // because an orthographic cube reads as a flat hexagon until it moves.
 function project3(p, st, w, h) {
-  const s = Math.min(w, h) * 0.62;
+  // A surface uses less of the unit cube than a point cloud does, so it
+  // is drawn larger or it floats in a mostly empty panel.
+  const s = Math.min(w, h) * (st.spec && st.spec.fig === 'surface' ? 0.92 : 0.62);
   const cx = Math.cos(st.rx), sx = Math.sin(st.rx);
   const cy = Math.cos(st.ry), sy = Math.sin(st.ry);
   const x = p[0] - 0.5, y = p[1] - 0.5, z = p[2] - 0.5;
@@ -1143,14 +1147,23 @@ DRAW.copula = (g, w, h, st) => {
 };
 
 DRAW.pairCopula = (g, w, h, st) => {
-  const c = figColors();
   const d = st.spec.data;
   const key = st.sel.join(',');
   const pr = d.pairs[key];
   if (!pr) { st.sel = null; drawFigure(st.id); return; }
-  copulaPanel(g, w, h, pr.pts, [d.labels[st.sel[0]], d.labels[st.sel[1]]],
-              d.q || 0.1, c, pr.tau);
-  st.note = 'click anywhere to go back to the matrix';
+  // The same surface the headline pair gets. A drill-down that answered
+  // in a different visual language would make the two incomparable.
+  const sub = {
+    spec: {fig: 'surface', wire: st.spec.wire, data: {
+      pts: pr.pts, q: d.q || 0.1, nb: 12, tau: pr.tau,
+      labels: [d.labels[st.sel[0]].split(' ')[0],
+               d.labels[st.sel[1]].split(' ')[0]],
+    }},
+    rx: st.rx, ry: st.ry, grid: st.pairGrid,
+  };
+  DRAW.surface(g, w, h, sub);
+  st.pairGrid = sub.grid;
+  st.note = sub.note + ' · click to go back';
 };
 
 // The matrix. Labels in a gutter rather than over the cells, which is
@@ -1303,6 +1316,145 @@ DRAW.waterfall = (g, w, h, st) => {
   st.note = d.foot || '';
 };
 
+// The copula density as a surface, which is what a copula actually is.
+// Height is c(u,v), so the volume under any patch of it is the
+// probability of landing in that patch - the tail corner is shaded and
+// its volume printed, because that number is the reason to look.
+function copulaGrid(pts, nb) {
+  const raw = new Float64Array(nb * nb);
+  for (const p of pts) {
+    const i = Math.min(nb - 1, Math.floor(p[0] * nb));
+    const j = Math.min(nb - 1, Math.floor(p[1] * nb));
+    raw[j * nb + i] += 1;
+  }
+  const expect = pts.length / (nb * nb);
+  const sm = new Float64Array(nb * nb);
+  for (let j = 0; j < nb; j++) {
+    for (let i = 0; i < nb; i++) {
+      let acc = 0, cnt = 0;
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const jj = j + dj, ii = i + di;
+          if (jj < 0 || ii < 0 || jj >= nb || ii >= nb) continue;
+          acc += raw[jj * nb + ii];
+          cnt++;
+        }
+      }
+      // 1.0 is independence, by construction: a uniform copula has
+      // density one everywhere, so the surface is flat at that height
+      // and every departure is readable as a multiple of it.
+      sm[j * nb + i] = acc / cnt / expect;
+    }
+  }
+  return sm;
+}
+
+DRAW.surface = (g, w, h, st) => {
+  const c = figColors();
+  const d = st.spec.data;
+  const nb = d.nb || 14;
+  const grid = st.grid || (st.grid = copulaGrid(d.pts, nb));
+  const q = d.q || 0.1;
+  let mx = 0;
+  for (let k = 0; k < grid.length; k++) mx = Math.max(mx, grid[k]);
+  mx = Math.max(mx, 1.4);
+  // Centred on the cube's own middle, so the surface sits in the frame
+  // rather than hanging off the bottom of it.
+  const zOf = v => 0.18 + 0.64 * (v / mx);
+
+  // Vertex heights, averaged from the cells that meet at each corner,
+  // so the surface is a terrain rather than a staircase.
+  const nv = nb + 1;
+  const hv = new Float64Array(nv * nv);
+  for (let j = 0; j < nv; j++) {
+    for (let i = 0; i < nv; i++) {
+      let acc = 0, cnt = 0;
+      for (const [dj, di] of [[-1, -1], [-1, 0], [0, -1], [0, 0]]) {
+        const jj = j + dj, ii = i + di;
+        if (jj < 0 || ii < 0 || jj >= nb || ii >= nb) continue;
+        acc += grid[jj * nb + ii];
+        cnt++;
+      }
+      hv[j * nv + i] = cnt ? acc / cnt : 1;
+    }
+  }
+
+  const P = (u, v, z) => project3([u, z, v], st, w, h);
+
+  // The floor, so the surface has something to stand on and the corner
+  // footprint is visible under it.
+  g.strokeStyle = c.grid;
+  g.lineWidth = 1;
+  const floor = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  g.beginPath();
+  floor.forEach((p, k) => {
+    const r = P(p[0], p[1], 0);
+    if (k) g.lineTo(r[0], r[1]); else g.moveTo(r[0], r[1]);
+  });
+  g.closePath();
+  g.stroke();
+  g.fillStyle = 'rgba(214,69,38,.12)';
+  g.strokeStyle = c.warm;
+  g.beginPath();
+  [[1 - q, 1 - q], [1, 1 - q], [1, 1], [1 - q, 1]].forEach((p, k) => {
+    const r = P(p[0], p[1], 0);
+    if (k) g.lineTo(r[0], r[1]); else g.moveTo(r[0], r[1]);
+  });
+  g.closePath();
+  g.fill();
+  g.stroke();
+
+  // Quads, painted back to front. No depth buffer here, so the order is
+  // the only thing stopping the far side of the surface drawing over
+  // the near side.
+  const quads = [];
+  for (let j = 0; j < nb; j++) {
+    for (let i = 0; i < nb; i++) {
+      const pts = [
+        P(i / nb, j / nb, zOf(hv[j * nv + i])),
+        P((i + 1) / nb, j / nb, zOf(hv[j * nv + i + 1])),
+        P((i + 1) / nb, (j + 1) / nb, zOf(hv[(j + 1) * nv + i + 1])),
+        P(i / nb, (j + 1) / nb, zOf(hv[(j + 1) * nv + i])),
+      ];
+      const depth = (pts[0][2] + pts[1][2] + pts[2][2] + pts[3][2]) / 4;
+      const v = grid[j * nb + i];
+      const tail = (i + 0.5) / nb > 1 - q && (j + 0.5) / nb > 1 - q;
+      quads.push({pts, depth, v, tail});
+    }
+  }
+  quads.sort((a, b) => b.depth - a.depth);
+  for (const qd of quads) {
+    // Sequential, not diverging: denser is darker. A reader should not
+    // have to learn that red means less.
+    const t = Math.min(1, Math.max(0, (qd.v - 0.4) / Math.max(mx - 0.4, 0.2)));
+    qd.pts.forEach(() => {});
+    g.fillStyle = qd.tail
+      ? `rgba(214,69,38,${(0.25 + 0.65 * t).toFixed(3)})`
+      : `rgba(42,120,214,${(0.10 + 0.72 * t).toFixed(3)})`;
+    g.strokeStyle = `rgba(255,255,255,${st.spec.wire === false ? 0 : 0.35})`;
+    g.beginPath();
+    qd.pts.forEach((p, k) => { if (k) g.lineTo(p[0], p[1]); else g.moveTo(p[0], p[1]); });
+    g.closePath();
+    g.fill();
+    g.stroke();
+  }
+
+  g.fillStyle = c.muted;
+  g.fillText(d.labels[0], ...P(1.14, 0, 0).slice(0, 2));
+  g.fillText(d.labels[1], ...P(0, 1.14, 0).slice(0, 2));
+  if (d.tau !== undefined) {
+    g.fillStyle = c.ink;
+    g.fillText('tau ' + d.tau.toFixed(2), 8, 12);
+  }
+  // The volume under the shaded corner is its probability, and that is
+  // the whole claim of the picture.
+  let vol = 0;
+  for (const qd of quads) if (qd.tail) vol += qd.v / (nb * nb);
+  st.note = 'drag to turn · height 1 is independence · shaded corner holds '
+    + (100 * vol).toFixed(1) + '% of years, against ' + (100 * q * q).toFixed(1)
+    + '% under independence';
+};
+
 // Undocking. A figure in a 19-rem column is a thumbnail; the same figure
 // in a window the reader has dragged wide is a chart.
 function popFigure(id) {
@@ -1361,7 +1513,9 @@ function wireFigures(root) {
     const cv = node.querySelector('canvas');
     const pop = node.querySelector('.fig-pop');
     if (pop) pop.addEventListener('click', () => popFigure(id));
-    if (cv && st.spec.fig === 'scatter3d') {
+    const spins = st.spec.fig === 'scatter3d' || st.spec.fig === 'surface'
+      || (st.spec.fig === 'matrix' && st.spec.data.pairs);
+    if (cv && spins) {
       let last = null;
       cv.style.cursor = 'grab';
       cv.addEventListener('pointerdown', ev => {
@@ -1384,7 +1538,7 @@ function wireFigures(root) {
     if (cv && st.spec.fig === 'matrix' && st.spec.data.pairs) {
       cv.style.cursor = 'pointer';
       cv.addEventListener('click', ev => {
-        if (st.sel) { st.sel = null; drawFigure(id); return; }
+        if (st.sel) { st.sel = null; st.pairGrid = null; drawFigure(id); return; }
         const r = cv.getBoundingClientRect();
         const gm = st.geom;
         if (!gm) return;
@@ -1392,7 +1546,11 @@ function wireFigures(root) {
         const i = Math.floor((ev.clientY - r.top - gm.top) / gm.cell);
         if (i < 0 || j < 0 || i >= gm.n || j >= gm.n || i === j) return;
         const a = Math.min(i, j), b = Math.max(i, j);
-        if (st.spec.data.pairs[a + ',' + b]) { st.sel = [a, b]; drawFigure(id); }
+        if (st.spec.data.pairs[a + ',' + b]) {
+          st.sel = [a, b];
+          st.pairGrid = null;
+          drawFigure(id);
+        }
       });
     }
     drawFigure(id);
