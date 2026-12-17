@@ -1065,20 +1065,61 @@ DRAW.scatter3d = (g, w, h, st) => {
 // quoting a coefficient.
 function copulaPanel(g, w, h, pts, labels, q, c, tau) {
   const m = 20, X = w - m - 6, Y = h - m - 6;
+  // Binned density, not a dot per year. A copula of two thousand points
+  // drawn as dots is a grey fog whatever the dependence is; binning
+  // makes the corners legible, which is the whole reason to look.
+  // Few bins and then smoothed. Two thousand points over six hundred
+  // bins is three points a bin, so an unsmoothed density is a
+  // checkerboard of sampling error at roughly fifty per cent a cell -
+  // which swamps the few per cent of real dependence it is there to
+  // show. A 3x3 kernel raises the effective count per cell an order of
+  // magnitude and leaves real structure standing.
+  const nb = 12;
+  const raw = new Float64Array(nb * nb);
+  for (const p of pts) {
+    const i = Math.min(nb - 1, Math.floor(p[0] * nb));
+    const j = Math.min(nb - 1, Math.floor(p[1] * nb));
+    raw[j * nb + i] += 1;
+  }
+  const bins = new Float64Array(nb * nb);
+  for (let j = 0; j < nb; j++) {
+    for (let i = 0; i < nb; i++) {
+      let acc = 0, cnt = 0;
+      for (let dj = -1; dj <= 1; dj++) {
+        for (let di = -1; di <= 1; di++) {
+          const jj = j + dj, ii = i + di;
+          if (jj < 0 || ii < 0 || jj >= nb || ii >= nb) continue;
+          acc += raw[jj * nb + ii];
+          cnt++;
+        }
+      }
+      bins[j * nb + i] = acc / cnt;
+    }
+  }
+  // Against the uniform, because the question is never "where are the
+  // points" but "where are there more than independence would put".
+  const expect = pts.length / (nb * nb);
+  // A fixed scale, not the brightest cell: auto-scaling to the noisiest
+  // bin makes every panel look equally dependent.
+  const mx = 0.35;
+  const bw = (X - m) / nb, bh = (Y - 6) / nb;
+  for (let j = 0; j < nb; j++) {
+    for (let i = 0; i < nb; i++) {
+      const r = bins[j * nb + i] / expect - 1;
+      const a = Math.min(1, Math.abs(r) / mx);
+      if (a < 0.04) continue;
+      g.fillStyle = (r >= 0 ? 'rgba(42,120,214,' : 'rgba(214,69,38,')
+        + (0.08 + 0.72 * a).toFixed(3) + ')';
+      g.fillRect(m + i * bw, Y - (j + 1) * bh, bw + 0.5, bh + 0.5);
+    }
+  }
   g.strokeStyle = c.grid;
   g.strokeRect(m, 6, X - m, Y - 6);
   const cw = (X - m) * q, ch = (Y - 6) * q;
-  g.fillStyle = 'rgba(214,69,38,.13)';
-  g.fillRect(X - cw, 6, cw, ch);
   g.strokeStyle = c.warm;
+  g.lineWidth = 1.4;
   g.strokeRect(X - cw, 6, cw, ch);
-  g.fillStyle = c.muted;
-  g.globalAlpha = 0.5;
-  for (const p of pts) {
-    const x = m + p[0] * (X - m), y = Y - p[1] * (Y - 6);
-    g.beginPath(); g.arc(x, y, 1.05, 0, 6.2832); g.fill();
-  }
-  g.globalAlpha = 1;
+  g.lineWidth = 1;
   g.fillStyle = c.muted;
   g.fillText(labels[0], m, h - 6);
   g.save();
@@ -1090,6 +1131,8 @@ function copulaPanel(g, w, h, pts, labels, q, c, tau) {
     g.fillStyle = c.ink;
     g.fillText('tau ' + tau.toFixed(2), m + 4, 18);
   }
+  g.fillStyle = c.muted;
+  g.fillText('±35% against independence, smoothed', m, h - 16);
 }
 
 DRAW.copula = (g, w, h, st) => {
