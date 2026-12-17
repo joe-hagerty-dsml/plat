@@ -250,6 +250,13 @@ class CubeLayer(Layer):
     Supplied rather than derived: which cells a line touches is a question
     about the line, not about the grid.
     """
+    math: str = ""
+    """The model's own mathematics, as HTML, shown beside its map.
+
+    A hazard index on a map is a number with no derivation attached. A
+    reader who can see the expression, the parameters it carries and
+    which input the result is actually sensitive to can argue with it;
+    a reader who cannot is being asked to trust a colour."""
     raster: RasterFrame | None = None
     """The same model on a regular grid, as pixels.
 

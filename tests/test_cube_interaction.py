@@ -320,7 +320,10 @@ def test_the_keyboard_shortcuts_the_panel_advertises_exist():
     html = plat.Map(title="T").add(CubeLayer(name="a", frame=cube())).to_html()
     advertised = html[html.index("space plays") :]
     advertised = advertised[: advertised.index("</p>")]
-    handler = deck._TEMPLATE[deck._TEMPLATE.index("addEventListener('keydown'") :]
+    # The document-level handler specifically. Panels wire their own
+    # keydown listeners for folding, and slicing from the first match
+    # found one of those instead.
+    handler = deck._TEMPLATE[deck._TEMPLATE.index("document.addEventListener('keydown'") :]
     handler = handler[: handler.index("\n  });")]
     for key, token in (("space", "' '"), ("arrows", "ArrowRight"), ("r", "'r'")):
         assert key in advertised, f"{key} is not advertised to the reader"

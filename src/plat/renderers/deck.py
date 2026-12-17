@@ -158,6 +158,13 @@ _TEMPLATE = """<!doctype html>
 
   #compute h2 { margin: 0 0 8px; font-size: 11px; letter-spacing: .06em;
                 text-transform: uppercase; color: __MUTED__; }
+  #compute #compute-params-head { margin: 2px 0 6px; font-size: 10.5px;
+                 letter-spacing: .05em; text-transform: uppercase;
+                 color: __MUTED__; cursor: pointer; user-select: none; }
+  #compute #compute-params-head::before { content: '▾'; font-size: 9px;
+                 margin-right: 5px; display: inline-block; }
+  #compute #compute-params-head[aria-expanded="false"]::before {
+                 transform: rotate(-90deg); }
   #compute .prow { display: grid; grid-template-columns: 1fr auto;
                    gap: 2px 8px; margin-bottom: 7px; font-size: 12px; }
   #compute .prow label { color: __MUTED__; }
@@ -195,6 +202,7 @@ _TEMPLATE = """<!doctype html>
   #compute-report .srow span:first-child { color: __MUTED__; }
   #compute-report .gnote { margin: 1px 0 4px; font-size: 10.5px; color: __MUTED__; }
   #compute-report .gnote.lead { margin: 0 0 5px; }
+  #compute-report .gfig { margin: 4px 0 8px; color: __MUTED__; }
   #compute-select { display: none; margin-top: 10px; padding-top: 9px;
                     border-top: 2px solid __ACCENT__; }
   #compute-select.on { display: block; }
@@ -208,6 +216,19 @@ _TEMPLATE = """<!doctype html>
                           font-variant-numeric: tabular-nums; }
   #compute-select .srow span:first-child { color: __MUTED__; }
   #compute-select .gnote { margin: 1px 0 4px; font-size: 10.5px; color: __MUTED__; }
+  #mathbox { max-width: 23rem; }
+  #mathbox h3 { margin: 8px 0 3px; font-size: 10.5px; letter-spacing: .05em;
+                text-transform: uppercase; color: __MUTED__; }
+  #mathbox .expr { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                   font-size: 11.5px; line-height: 1.5; background: __GRID__;
+                   padding: 6px 8px; border-radius: 6px; margin: 2px 0 5px;
+                   overflow-x: auto; white-space: pre; }
+  #mathbox p { margin: 3px 0; font-size: 11.5px; }
+  #mathbox .srow { display: flex; justify-content: space-between; gap: 8px;
+                   font-size: 11.5px; padding: 1px 0;
+                   font-variant-numeric: tabular-nums; }
+  #mathbox .srow span:first-child { color: __MUTED__; }
+  #mathbox .flip { color: __ACCENT__; }
   #equipment { max-width: 19rem; }
   #equipment h2 { margin: 0 0 7px; font-size: 11px; letter-spacing: .06em;
                   text-transform: uppercase; color: __MUTED__; }
@@ -252,6 +273,18 @@ _TEMPLATE = """<!doctype html>
      second absolutely-positioned panel does - buried the model chooser
      completely, so a page with a model on it could not be leafed
      through. */
+  /* Every panel folds. A map that needs seven controls, an equipment key
+     and a model panel does not have room for all of them open at once,
+     and a reader who cannot put one away is reading the map through a
+     letterbox. */
+  .plat-panel > h2.fold { cursor: pointer; user-select: none; display: flex;
+                          align-items: center; gap: 6px; }
+  .plat-panel > h2.fold::before { content: '▾'; font-size: 9px; width: 8px;
+                                  transition: transform .12s; }
+  .plat-panel.collapsed > h2.fold::before { transform: rotate(-90deg); }
+  .plat-panel.collapsed > *:not(h2) { display: none; }
+  .plat-panel > h2.fold .count { margin-left: auto; font-weight: normal;
+                                 font-size: 10px; opacity: .8; }
   #right-stack { position: absolute; top: 14px; right: 14px; z-index: 2;
                  display: flex; flex-direction: column; gap: 10px;
                  max-height: calc(100% - 28px); overflow-y: auto; }
@@ -379,6 +412,7 @@ _TEMPLATE = """<!doctype html>
 <div class="plat-panel" id="statusbar"><span id="scalebar"><i></i><b></b></span>
 <span id="coords">&nbsp;</span></div>
 <div id="left-stack">__READOUT_HTML__
+__MATH_HTML__
 __EQUIPMENT_HTML__
 __LEGEND_HTML__</div>
 <div id="right-stack">__CONTROLS_HTML__
@@ -763,9 +797,13 @@ function renderReport(res) {
   if (!el) return;
   if (!res || !res.report || !res.report.length) { el.innerHTML = ''; return; }
   el.innerHTML = res.report.map(g => {
+    // A note that opens with a tag is a figure rather than a sentence,
+    // so it is placed as markup instead of being read as prose.
     const rows = (g.rows || []).map(([k, v, note]) =>
       `<div class="srow"><span>${k}</span><span>${v}</span></div>` +
-      (note ? `<p class="gnote">${note}</p>` : '')).join('');
+      (note ? (String(note).trimStart().startsWith('<')
+        ? `<div class="gfig">${note}</div>`
+        : `<p class="gnote">${note}</p>`) : '')).join('');
     return (g.title ? `<h3>${g.title}</h3>` : '') +
       (g.note ? `<p class="gnote lead">${g.note}</p>` : '') + rows;
   }).join('');
@@ -783,6 +821,30 @@ function renderComputeOut(res, ms) {
       `<span>${b.label}</span></div>`;
   }).join('');
   out.innerHTML = rows + keys;
+}
+
+// Panels fold by clicking their heading. Which ones start folded is a
+// judgement about what a reader needs first, not a preference worth
+// persisting - a map that remembers a collapsed control from last week
+// opens looking broken.
+function wireFolds() {
+  document.querySelectorAll('.plat-panel').forEach(panel => {
+    const h = panel.querySelector(':scope > h2');
+    if (!h || h.classList.contains('fold')) return;
+    h.classList.add('fold');
+    h.setAttribute('role', 'button');
+    h.setAttribute('tabindex', '0');
+    const set = (open) => {
+      panel.classList.toggle('collapsed', !open);
+      h.setAttribute('aria-expanded', String(open));
+    };
+    const toggle = () => set(panel.classList.contains('collapsed'));
+    h.addEventListener('click', toggle);
+    h.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); toggle(); }
+    });
+    set(panel.dataset.fold !== 'closed');
+  });
 }
 
 function toggleBadge(key) {
@@ -1929,6 +1991,12 @@ function syncTime() {
   }
 }
 
+function syncMath() {
+  const el = document.getElementById('math-body');
+  if (!el) return;
+  el.innerHTML = cube().math || '<p class="hint">No derivation shipped for this model.</p>';
+}
+
 function syncWhat() {
   const el = document.getElementById('model-what');
   if (el) el.textContent = cube().description || '';
@@ -2011,7 +2079,8 @@ function syncLegend() {
 }
 
 function syncAll() {
-  syncWhat(); syncLevel(); syncStackButtons(); syncTime(); syncThreshold(); syncLegend();
+  syncWhat(); syncMath(); syncLevel(); syncStackButtons();
+  syncTime(); syncThreshold(); syncLegend();
   renderTimeline(); renderCumulative(); syncEquipment(); renderReadout(); draw();
   writeHash();
 }
@@ -2213,6 +2282,15 @@ function resetView() {
       }, 16);
     };
     runBtn.addEventListener('click', run);
+    const paramsBox = document.querySelector('#compute .params');
+    const paramsHead = document.getElementById('compute-params-head');
+    if (paramsBox && paramsHead) {
+      paramsHead.addEventListener('click', () => {
+        const open = paramsBox.style.display === 'none';
+        paramsBox.style.display = open ? '' : 'none';
+        paramsHead.setAttribute('aria-expanded', String(open));
+      });
+    }
     readParams();
     if (SPEC.computeAuto) run();
   }
@@ -2342,6 +2420,7 @@ function resetView() {
   }
   syncAll();
   renderScale(VIEW);
+  wireFolds();
 })();
 </script>
 </body>
@@ -2652,6 +2731,7 @@ def _layer_spec(
             "kind": "cube",
             "unit": layer.unit,
             "description": layer.description,
+            "math": layer.math,
             "levels": levels,
             "corridorLevels": corridor_levels,
             "network": network,
@@ -2872,6 +2952,17 @@ def _readout_html(layers: list[Layer]) -> str:
     return '<div class="plat-panel" id="readout"></div>'
 
 
+def _math_html(layers: list[Layer]) -> str:
+    """A home for whatever mathematics the models brought with them."""
+    cubes = [lay for lay in layers if isinstance(lay, CubeLayer)]
+    if not any(c.math for c in cubes):
+        return ""
+    return (
+        '<div class="plat-panel" id="mathbox" data-fold="closed">'
+        '<h2>mathematics</h2><div id="math-body"></div></div>'
+    )
+
+
 def _equipment_html(layers: list[Layer]) -> str:
     """The key for what resides at an asset, and the control for finding it.
 
@@ -2902,7 +2993,7 @@ def _equipment_html(layers: list[Layer]) -> str:
             "</button>"
         )
     return (
-        '<div class="plat-panel" id="equipment">'
+        '<div class="plat-panel" id="equipment" data-fold="closed">'
         "<h2>equipment</h2>"
         f'<div class="rows">{"".join(rows)}</div>'
         '<p class="foot" id="equip-note">Click a row to pull the assets holding it '
@@ -2940,6 +3031,8 @@ def _compute_html(compute: Compute | None) -> str:
     return (
         '<div class="plat-panel" id="compute">'
         f"<h2>{compute.title}</h2>"
+        '<h3 id="compute-params-head" role="button" tabindex="0" '
+        'aria-expanded="true">parameters</h3>'
         f'<div class="params">{"".join(rows)}</div>'
         f'<button type="button" id="compute-run">{compute.button}</button>'
         '<span id="compute-state"></span>'
@@ -3077,6 +3170,7 @@ def render(
         .replace("__CONTROLS_HTML__", _controls_html(layers))
         .replace("__READOUT_HTML__", _readout_html(layers))
         .replace("__EQUIPMENT_HTML__", _equipment_html(layers))
+        .replace("__MATH_HTML__", _math_html(layers))
         .replace("__COMPUTE_HTML__", _compute_html(compute))
         .replace("__COMPUTE_JS__", compute.source if compute else "")
         .replace("__ACCENT__", CATEGORICAL[mode][0])
