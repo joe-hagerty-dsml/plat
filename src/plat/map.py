@@ -96,3 +96,50 @@ class Map:
     def _repr_html_(self) -> str:  # pragma: no cover - notebook integration
         html = self.to_html().replace('"', "&quot;")
         return f'<iframe srcdoc="{html}" style="width:100%;height:560px;border:0"></iframe>'
+
+
+@dataclass
+class Panel:
+    """A page that is a model and its answer, with no map underneath.
+
+    :class:`Map` exists because some arguments are geographic. Most are
+    not: a dispatch trace against a price series, a reliability diagram,
+    a reconciliation ladder, the fit of a tail. Those want the same
+    model panel, the same figures and the same pop-out windows, and none
+    of them wants a basemap or the third of a megabyte it costs.
+
+    The model is handed :attr:`data` verbatim as ``ctx.data``, so the
+    page carries its own inputs and the computation runs against exactly
+    the numbers the reader is looking at rather than against a copy
+    fetched from somewhere else.
+    """
+
+    title: str = "Untitled"
+    subtitle: str = ""
+    mode: str = "light"
+    compute: Compute | None = None
+    data: Any = None
+
+    def to_html(self) -> str:
+        """Render to a complete, self-contained HTML document."""
+        from plat.renderers import panel as _panel
+
+        if self.compute is None:
+            raise ValueError(
+                "Panel needs a compute: the model is the page, and without "
+                "one there is nothing to draw"
+            )
+        return _panel.render(
+            title=self.title,
+            subtitle=self.subtitle,
+            mode=self.mode,
+            compute=self.compute,
+            data=self.data,
+        )
+
+    def save(self, path: str) -> str:
+        """Write the document, returning the path written."""
+        from pathlib import Path
+
+        Path(path).write_text(self.to_html(), encoding="utf-8")
+        return path

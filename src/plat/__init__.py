@@ -27,13 +27,14 @@ from plat.layers import (
     PointLayer,
     RasterLayer,
 )
-from plat.map import Map
+from plat.map import Map, Panel
 from plat.palette import categorical, diverging, sequential
 from plat.renderers import available, resolve
 
 __version__ = "0.1.1"
 __all__ = [
     "Compute",
+    "Panel",
     "Param",
     "CubeFrame",
     "NetworkCubeFrame",

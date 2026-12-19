@@ -562,3 +562,54 @@ def test_a_bitmask_cannot_carry_more_than_it_can_hold():
 
     with pytest.raises(ValueError, match="bitmask carries 30"):
         Param("many", "many", 1, 0, 1, choices=tuple(f"c{i}" for i in range(31)), multi=True)
+
+
+# -------------------------------------------------------------------- panel
+def _panel(**kw):
+    from plat import Compute, Panel, Param
+
+    src = """
+    function platCompute(ctx, params) {
+      return {summary: [['n', String(ctx.data.length)]],
+              report: [{title: 'r', rows: [['', '', {fig: 'curve',
+                data: {series: [{pts: ctx.data.map((v, i) => [i, v])}]}}]]}]};
+    }
+    """
+    return Panel(
+        title="T",
+        compute=Compute(source=src, params=[Param("k", "k", 1, 0, 2)]),
+        data=[1, 2, 3],
+        **kw,
+    )
+
+
+def test_a_panel_renders_without_a_map_library():
+    """The whole point: a line chart should not ship a GPU map engine."""
+    html = _panel().to_html()
+    assert "deck.gl" not in html
+    assert "maplibre" not in html
+    assert len(html) < 300_000
+
+
+def test_a_panel_carries_the_colours_the_figure_kit_reads():
+    """figColors() reads these off SPEC; a host that omits one ships
+    charts that throw on their first fill rather than drawing wrong."""
+    html = _panel().to_html()
+    for key in ("mutedRGB", "accentRGB", "badgeFace", "badgeInk", "muted"):
+        assert f'"{key}"' in html, key
+
+
+def test_a_panel_without_a_model_refuses_rather_than_rendering_blank():
+    from plat import Panel
+
+    with pytest.raises(ValueError, match="the model is the page"):
+        Panel(title="T").to_html()
+
+
+def test_the_panel_and_the_map_share_one_figure_kit():
+    """Not two implementations wearing the same name."""
+    from plat.renderers import kit
+
+    html = _panel().to_html()
+    assert "function drawFigure" in kit.FIGURES_JS
+    assert kit.FIGURES_JS.strip()[:60] in html

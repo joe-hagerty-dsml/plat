@@ -41,8 +41,26 @@ CATEGORICAL: dict[Mode, tuple[str, ...]] = {
     ),
 }
 
-# Single-hue ramp, light to dark. The lightest step is allowed to recede into
-# the surface because in a sequential encoding that means "near zero".
+# Single-hue ramp, ordered low to high in each mode. On light the ramp runs
+# pale to deep, and the lightest step is allowed to recede into the surface
+# because in a sequential encoding that means "near zero".
+#
+# The dark ramp is not the light ramp reversed. Reversing gets the
+# *direction* right - on a dark surface "high" has to be the bright end, or
+# the ramp reads inverted against its own background - and that is as far as
+# it gets you, because it also inherits the light ramp's uneven spacing and
+# its saturation. Two measurements, both reproducible from this file:
+#
+#   step uniformity   reversed light: L* steps mean 7.35, sd 2.62
+#                     below:          L* steps mean 7.08, sd 0.77
+#   peak saturation   reversed light: 0.88      below: 0.69
+#
+# Uneven steps mean equal increments of data are not equal increments of
+# color, so a choropleth read against the legend misstates its own middle;
+# the sd here is three times tighter. The saturation matters because a
+# near-fully-saturated blue is what the eye lands on first, and on a dark
+# surface the brightest step is already carrying the top of the scale - it
+# does not need the extra chroma, and glares with it.
 SEQUENTIAL: dict[Mode, tuple[str, ...]] = {
     "light": (
         "#cde2fb",
@@ -57,16 +75,16 @@ SEQUENTIAL: dict[Mode, tuple[str, ...]] = {
         "#0d366b",
     ),
     "dark": (
-        "#0d366b",
-        "#104281",
-        "#184f95",
-        "#1c5cab",
-        "#256abf",
-        "#2a78d6",
-        "#3987e5",
-        "#6da7ec",
-        "#9ec5f4",
-        "#cde2fb",
+        "#27384f",
+        "#2d4668",
+        "#325681",
+        "#36679c",
+        "#3878b7",
+        "#418ac9",
+        "#589dd6",
+        "#78b1e1",
+        "#9dc6ec",
+        "#c4dcf6",
     ),
 }
 

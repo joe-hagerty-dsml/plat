@@ -217,6 +217,28 @@ class PointFrame:
     def __len__(self) -> int:
         return int(self.lon.size)
 
+    def finite(self) -> PointFrame:
+        """Drop points whose coordinate or value is NaN or infinite.
+
+        Same reasoning as :meth:`HexFrame.finite`: a non-finite value does
+        not produce a gap in a color scale, it produces an arbitrary color -
+        ``int()`` of a NaN scale position lands wherever the cast happens to
+        land - and a non-finite radius draws nothing at all without saying
+        so. Filtering here beats discovering it in the renderer.
+        """
+        keep = np.isfinite(self.lon) & np.isfinite(self.lat)
+        if self.values is not None:
+            keep &= np.isfinite(self.values)
+        if keep.all():
+            return self
+        if not keep.any():
+            raise ValueError("every point has a non-finite coordinate or value")
+        return PointFrame(
+            lon=self.lon[keep],
+            lat=self.lat[keep],
+            values=None if self.values is None else self.values[keep],
+        )
+
     def positions(self) -> np.ndarray:
         return np.column_stack([self.lon, self.lat]).astype(np.float32)
 
