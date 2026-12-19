@@ -457,6 +457,67 @@ DRAW.curve = (g, w, h, st) => {
   st.note = d.foot || '';
 };
 
+// Vertical bars against a reference level. The reference is the point:
+// a PIT histogram is read against uniform, a pinball profile against the
+// loss a calibrated forecast would take, and a bar chart with no line on
+// it leaves the reader estimating flatness by eye.
+DRAW.bars = (g, w, h, st) => {
+  const c = figColors();
+  const d = st.spec.data;
+  const m = axes(g, w, h, c, d);
+  const bars = d.bars;
+  const n = bars.length;
+  const top = d.max !== undefined
+    ? d.max
+    : Math.max(...bars.map(b => b.value), d.reference || 0) * 1.12;
+  const plotW = w - m.l - m.r, plotH = h - m.t - m.b;
+  const bw = plotW / n;
+  const sy = v => h - m.b - (v / Math.max(top, 1e-9)) * plotH;
+
+  bars.forEach((b, i) => {
+    const x = m.l + i * bw;
+    const y = sy(b.value);
+    g.fillStyle = b.color || c.cool;
+    // Bars that exceed the reference are the interesting half, so they
+    // carry the warm color unless the caller has already chosen one.
+    if (!b.color && d.reference !== undefined && b.value > d.reference) {
+      g.fillStyle = c.warm;
+    }
+    g.globalAlpha = 0.85;
+    g.fillRect(x + 0.5, y, Math.max(bw - 1, 1), h - m.b - y);
+    g.globalAlpha = 1;
+  });
+
+  if (d.reference !== undefined) {
+    g.strokeStyle = c.ink;
+    g.setLineDash([4, 3]);
+    g.beginPath();
+    g.moveTo(m.l, sy(d.reference));
+    g.lineTo(w - m.r, sy(d.reference));
+    g.stroke();
+    g.setLineDash([]);
+    if (d.referenceLabel) {
+      g.fillStyle = c.muted;
+      g.fillText(d.referenceLabel, m.l + 4, sy(d.reference) - 3);
+    }
+  }
+
+  g.fillStyle = c.muted;
+  g.textAlign = 'right';
+  g.fillText(d.fmt ? d.fmt(top) : top.toFixed(2), m.l - 4, m.t + 6);
+  g.textAlign = 'left';
+  // Only the end labels, because twenty tick labels in 150 pixels is a
+  // grey smear that reads as decoration.
+  if (d.tickLo || d.tickHi) {
+    g.fillStyle = c.muted;
+    g.fillText(d.tickLo || '', m.l, h - m.b + 11);
+    g.textAlign = 'right';
+    g.fillText(d.tickHi || '', w - m.r, h - m.b + 11);
+    g.textAlign = 'left';
+  }
+  st.note = d.foot || '';
+};
+
 DRAW.lorenz = (g, w, h, st) => {
   const c = figColors();
   const d = st.spec.data;
